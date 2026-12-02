@@ -122,6 +122,15 @@ fn expired(detail: &str) -> UsageSourceError {
     UsageSourceError::Credentials(format!("access token expired; {detail}"))
 }
 
+/// Claude Code empties both tokens when its login ends (signed out, or the
+/// login hit its time limit). Only a new login fixes that, so say so rather
+/// than "open Claude Code".
+fn signed_out() -> UsageSourceError {
+    UsageSourceError::Credentials(
+        "Claude Code is signed out; run `claude` and log in with /login".to_string(),
+    )
+}
+
 /// Gets an expired OAuth token renewed by Claude Code itself: runs
 /// `claude auth status --json`, which (checked against Claude Code
 /// 2.1.310 with fixture credentials) refreshes an expired access token
@@ -445,8 +454,8 @@ struct Token {
 }
 
 /// Pulls the access token out of the credentials file's contents, refusing
-/// one that has already expired rather than sending a request that can
-/// only come back 401.
+/// one that has already expired (or is empty: signed out) rather than
+/// sending a request that can only come back 401.
 #[cfg(test)]
 fn parse_token(json: &str, now: DateTime<Utc>) -> Result<String, UsageSourceError> {
     let token = read_token(json, now)?;
@@ -468,6 +477,10 @@ fn read_token(json: &str, now: DateTime<Utc>) -> Result<Token, UsageSourceError>
             e.column()
         ))
     })?;
+    // An empty token can't be sent, whatever its expiry says.
+    if raw.oauth.access_token.trim().is_empty() {
+        return Err(signed_out());
+    }
     let expired = raw
         .oauth
         .expires_at
@@ -1476,7 +1489,7 @@ mod renewer_tests {
         let past = (Utc::now() - chrono::Duration::hours(1)).timestamp_millis();
         for oauth in [
             format!(r#"{{"accessToken": "{SECRET}", "expiresAt": {past}}}"#),
-            r#"{"accessToken": "", "refreshToken": "", "expiresAt": 0}"#.to_string(),
+            // (Both tokens empty is a signed-out login - see below.)
             format!(r#"{{"accessToken": "{SECRET}", "refreshToken": 7, "expiresAt": {past}}}"#),
         ] {
             let json = format!(r#"{{"claudeAiOauth": {oauth}}}"#);
@@ -1485,6 +1498,33 @@ mod renewer_tests {
             let source = f.source(Some(f.renewer(&[claude.parent().unwrap().into()])));
             let err = token(&source).await.unwrap_err();
             assert!(err.to_string().contains("open Claude Code"), "{err}");
+        }
+        assert_eq!(f.runs(), 0);
+    }
+
+    /// What Claude Code 2.1.318 left on 2026-11-30 when its login hit its
+    /// time limit: both tokens emptied, `expiresAt` 0. Opening Claude Code
+    /// can't renew that - the user has to log in again - so the error says
+    /// so, and an empty token is never sent (even without an expiry).
+    #[tokio::test]
+    async fn a_signed_out_login_says_to_log_in_again() {
+        let f = Fixture::expired();
+        for oauth in [
+            r#"{"accessToken": "", "refreshToken": "", "expiresAt": 0, "loginEnded": "time_limit"}"#,
+            r#"{"accessToken": "", "refreshToken": ""}"#,
+            r#"{"accessToken": "  "}"#,
+        ] {
+            let json = format!(r#"{{"claudeAiOauth": {oauth}}}"#);
+            std::fs::write(f.credentials_path(), json).unwrap();
+            let claude = f.renewing_claude();
+            let source = f.source(Some(f.renewer(&[claude.parent().unwrap().into()])));
+            let err = token(&source).await.unwrap_err();
+            assert!(matches!(err, UsageSourceError::Credentials(_)), "{oauth}");
+            assert_eq!(
+                err.to_string(),
+                "no usable Claude credentials: Claude Code is signed out; run `claude` and log in with /login",
+                "{oauth}"
+            );
         }
         assert_eq!(f.runs(), 0);
     }

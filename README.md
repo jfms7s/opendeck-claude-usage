@@ -46,7 +46,11 @@ once every 10 minutes, is stopped after 10 seconds, and is skipped when the
 login has no refresh token (Claude Code has signed out). If there is no
 `claude`, or it can't renew the login (a revoked login is signed out, as
 opening Claude Code would), the keys show "no data" until Claude
-Code next runs (on macOS this is still the only behaviour).
+Code next runs (on macOS this is still the only behaviour). When Claude Code
+has signed out - including when its login reaches its time limit, which
+empties the stored tokens - no renewal can help: the keys show "no data" and
+the plugin log says `Claude Code is signed out; run claude and log in with
+/login` until you do that.
 
 That endpoint is undocumented and rate-limited per account - and the limit
 is shared with anything else that calls it (Claude Code's `/usage`, editor
