@@ -394,12 +394,14 @@ TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
 - **Scope:** `src/` except `src/main.rs` (module wiring), the SVG renderers
   (`src/styles/`, `src/*_icon.rs`, `src/tile.rs`) and two exclusions for tests that must
   not reach the network or a credential store. All of `src/` (1745 mutants) took over 45
-  minutes locally, so the renderers, whose output full-SVG tests pin, were left out. For
-  now `ApiUsageSource::token` is not mutated: replacing it would make
+  minutes locally, so the renderers, whose output full-SVG tests pin, were left out. Only
+  the whole-body replacements of two functions are excluded; the mutants inside them still
+  run. For now the ones replacing `ApiUsageSource::token`'s body (`Ok("xyzzy")`,
+  `Ok("")`) are skipped: they would make
   `a_missing_credentials_file_fails_before_any_request` send a real request to
   `api.anthropic.com`. That exclusion goes once the source can take a fake endpoint in
-  tests. `ApiUsageSource::with_renewer` is not mutated either: replacing it with
-  `Default::default()` would read the real login Keychain on macOS.
+  tests. The one replacing `ApiUsageSource::with_renewer`'s body with
+  `Default::default()` is skipped too: it would read the real login Keychain on macOS.
 - **Baseline:** 89.2% on 2026-12-05 (1313 mutants: 749 caught, 2 timed out, 91 missed,
   471 unviable and left out; about 31 minutes locally with `-j 2`). Score = (caught +
   timeout) / (caught + timeout + missed).
