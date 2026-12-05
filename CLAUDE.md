@@ -17,6 +17,7 @@ node --test tests/pi/*.test.mjs                        # Property Inspector test
 cargo test -- --ignored live_ --nocapture              # one real usage-API request + a scan of your real transcripts
 cargo build --release --locked                         # or --target <triple>
 node build.mjs                                         # bundles every built target into dist/com.jfms7s.claudeusage.sdPlugin
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2   # mutation testing, ~31 min (README "Mutation testing")
 ```
 
 `node build.mjs <triple>...` bundles exactly those targets; `node build.mjs --all` (what the Release workflow runs) requires every target in the manifest's `CodePaths`. MSRV is `rust-version` in `Cargo.toml` (1.88), checked by CI; CI and Release pin the toolchain they build with.
