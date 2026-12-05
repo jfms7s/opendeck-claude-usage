@@ -395,8 +395,8 @@ TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
   (`src/styles/`, `src/*_icon.rs`, `src/tile.rs`) and two exclusions for tests that must
   not reach the network or a credential store. All of `src/` (1745 mutants) took over 45
   minutes locally, so the renderers, whose output full-SVG tests pin, were left out. Only
-  the whole-body replacements of two functions are excluded; the mutants inside them still
-  run. For now the ones replacing `ApiUsageSource::token`'s body (`Ok("xyzzy")`,
+  the whole-body replacements of two functions are excluded; the mutants inside `token`
+  still run. For now the ones replacing `ApiUsageSource::token`'s body (`Ok("xyzzy")`,
   `Ok("")`) are skipped: they would make
   `a_missing_credentials_file_fails_before_any_request` send a real request to
   `api.anthropic.com`. That exclusion goes once the source can take a fake endpoint in
