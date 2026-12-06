@@ -1,5 +1,5 @@
 //! Shared state behind every usage-driven action (Usage Gauge, Burn Rate,
-//! Session + Weekly, Usage Sparkline): one registry of visible instances
+//! Session + Weekly, Usage Sparkline, Weekly by Surface): one registry of visible instances
 //! and one poll loop over the shared usage cache - so adding an action
 //! never adds another poller, and a single read serves every key and dial.
 //! It also records each new reading into the `HistoryStore` the sparkline
