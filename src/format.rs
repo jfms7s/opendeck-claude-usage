@@ -102,24 +102,51 @@ pub fn build_display(
     colors: &ColorSettings,
     now: DateTime<Utc>,
 ) -> UsageDisplay {
+    let details = &snapshot.details;
     match window {
-        WindowKind::Session => window_display(&snapshot.session, window, colors, now),
-        WindowKind::Weekly => window_display(&snapshot.weekly, window, colors, now),
+        WindowKind::Session => window_display(
+            &snapshot.session,
+            details.session_locked.as_deref(),
+            window,
+            colors,
+            now,
+        ),
+        WindowKind::Weekly => window_display(
+            &snapshot.weekly,
+            details.weekly_locked.as_deref(),
+            window,
+            colors,
+            now,
+        ),
     }
+}
+
+/// The short word a locked window shows instead of its countdown. The raw
+/// `locked_reason` never goes on a key (unknown length); a reason gets
+/// its own word only once a live response has shown it, so for now every
+/// reason reads "locked" (the hub logs the raw value when it changes).
+fn lock_word(_reason: &str) -> &'static str {
+    "locked"
 }
 
 fn window_display(
     window: &WindowUsage,
+    locked: Option<&str>,
     kind: WindowKind,
     colors: &ColorSettings,
     now: DateTime<Utc>,
 ) -> UsageDisplay {
-    let (detail, tile_detail) = match window.resets_at {
-        Some(resets_at) => (
+    let (detail, tile_detail) = match (locked.map(lock_word), window.resets_at) {
+        (Some(word), Some(resets_at)) => (
+            format!("{word} \u{b7} {}", format_countdown_short(resets_at, now)),
+            word.to_string(),
+        ),
+        (Some(word), None) => (word.to_string(), word.to_string()),
+        (None, Some(resets_at)) => (
             format_countdown(resets_at, now),
             format_countdown_short(resets_at, now),
         ),
-        None => ("no reset info".to_string(), "\u{2014}".to_string()),
+        (None, None) => ("no reset info".to_string(), "\u{2014}".to_string()),
     };
     let level = colors.level(window.percent);
     make_display(
@@ -445,6 +472,42 @@ mod tests {
             "WEEKLY"
         );
         assert_eq!(error_display().label, "USAGE");
+    }
+
+    #[test]
+    fn a_locked_window_says_locked_instead_of_the_countdown() {
+        let mut s = snapshot();
+        s.session.percent = 100.0;
+        s.details.session_locked = Some("session_limit".to_string());
+        let c = ColorSettings::default();
+        let d = build_display(&s, WindowKind::Session, &c, dt(20, 30, 0));
+        assert_eq!(d.tile_detail, "locked");
+        assert_eq!(d.detail_text, "locked \u{b7} 2h 10m");
+        assert_eq!(d.percent_text, "100%");
+        // The other window is not locked.
+        let w = build_display(&s, WindowKind::Weekly, &c, dt(20, 30, 0));
+        assert!(w.detail_text.starts_with("resets in "), "{}", w.detail_text);
+    }
+
+    #[test]
+    fn a_locked_weekly_window_without_a_reset_time_just_says_locked() {
+        let mut s = snapshot();
+        s.weekly.resets_at = None;
+        s.details.weekly_locked = Some("some new reason nobody has seen".to_string());
+        let d = build_display(
+            &s,
+            WindowKind::Weekly,
+            &ColorSettings::default(),
+            dt(20, 30, 0),
+        );
+        assert_eq!(d.tile_detail, "locked");
+        assert_eq!(d.detail_text, "locked");
+    }
+
+    #[test]
+    fn an_unknown_reason_never_reaches_the_key() {
+        assert_eq!(lock_word("weekly_limit_reached_for_this_org"), "locked");
+        assert_eq!(lock_word(""), "locked");
     }
 
     #[test]

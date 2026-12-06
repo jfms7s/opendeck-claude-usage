@@ -35,8 +35,10 @@ pub struct UsageSnapshot {
 /// The rest of what the usage response carries, beyond the windows the
 /// keys draw. All of it is optional in the (undocumented) response: when
 /// a part is missing or has an unexpected shape it is simply empty, and
-/// the windows still parse. Parsed ahead of any display (see the vault
-/// spec `2026-11-01-usage-details-design`), so nothing reads it yet.
+/// the windows still parse (see the vault spec
+/// `2026-11-01-usage-details-design`). Weekly by Surface draws
+/// `weekly_shares`; the lock reasons turn a window's countdown into
+/// `locked`; `limits` is parsed but not shown.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct UsageDetails {
     /// `seven_day_breakdown.rows`: each surface's share of the weekly
