@@ -81,6 +81,9 @@ pub struct UsageHub {
     /// against to raise alerts. Only `refresh_all` touches it, so a press's
     /// read never consumes a transition, and a failed read keeps it.
     last_polled: Mutex<Option<UsageSnapshot>>,
+    /// The `(session, weekly)` lock reasons of the last successful read,
+    /// so a change is logged once (`lock_change`).
+    last_locks: Mutex<(Option<String>, Option<String>)>,
 }
 
 impl UsageHub {
@@ -96,6 +99,7 @@ impl UsageHub {
             history,
             last_recorded: Mutex::new(None),
             last_polled: Mutex::new(None),
+            last_locks: Mutex::new((None, None)),
         })
     }
 
@@ -230,6 +234,9 @@ impl UsageHub {
     async fn read_and_record(&self) -> Result<UsageSnapshot, UsageSourceError> {
         let result = self.source.read().await;
         if let Ok(snapshot) = &result {
+            if let Some(line) = self.lock_change(snapshot) {
+                log::info!("{line}");
+            }
             // Local time, so each local day's first poll is kept (see
             // `HistoryStore::record`).
             let now = Local::now();
@@ -245,6 +252,33 @@ impl UsageHub {
             }
         }
         result
+    }
+
+    /// The log line for a change in the windows' raw `locked_reason`s
+    /// (which never go on a key - see `format::lock_word`), or `None` when
+    /// they are as on the last read. Not account data: API labels only.
+    fn lock_change(&self, snapshot: &UsageSnapshot) -> Option<String> {
+        let details = &snapshot.details;
+        let current = (
+            details.session_locked.clone(),
+            details.weekly_locked.clone(),
+        );
+        let mut last = self
+            .last_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *last == current {
+            return None;
+        }
+        *last = current;
+        Some(match &*last {
+            (None, None) => "usage windows unlocked".to_string(),
+            (session, weekly) => format!(
+                "usage window locked: session={} weekly={}",
+                session.as_deref().unwrap_or("-"),
+                weekly.as_deref().unwrap_or("-")
+            ),
+        })
     }
 
     /// False for the very snapshot already recorded today - the cache
@@ -482,6 +516,35 @@ mod tests {
 
     fn tracked(hub: &UsageHub, id: &str) -> Option<View> {
         hub.tracked_view(id)
+    }
+
+    fn locks(session: Option<&str>, weekly: Option<&str>) -> UsageSnapshot {
+        let mut s = snapshot();
+        s.details.session_locked = session.map(str::to_string);
+        s.details.weekly_locked = weekly.map(str::to_string);
+        s
+    }
+
+    /// The raw lock reasons are logged once per change, so the values
+    /// can be learned without logging every poll.
+    #[test]
+    fn a_lock_reason_is_logged_once_per_change() {
+        let hub = idle_hub();
+        assert_eq!(hub.lock_change(&locks(None, None)), None);
+        assert_eq!(
+            hub.lock_change(&locks(Some("session_limit"), None)),
+            Some("usage window locked: session=session_limit weekly=-".to_string())
+        );
+        assert_eq!(hub.lock_change(&locks(Some("session_limit"), None)), None);
+        assert_eq!(
+            hub.lock_change(&locks(Some("session_limit"), Some("weekly_limit"))),
+            Some("usage window locked: session=session_limit weekly=weekly_limit".to_string())
+        );
+        assert_eq!(
+            hub.lock_change(&locks(None, None)),
+            Some("usage windows unlocked".to_string())
+        );
+        assert_eq!(hub.lock_change(&locks(None, None)), None);
     }
 
     #[test]

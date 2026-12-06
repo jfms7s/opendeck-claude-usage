@@ -252,6 +252,45 @@ mod tests {
         assert_eq!(f["detail"], "no data");
     }
 
+    /// The key styles that draw a countdown (Speedometer, Bar, Soft Pill)
+    /// show `locked` in its place on a locked window; the donuts and the
+    /// ring draw no countdown and stay as they are. The strip says
+    /// `locked` with the time to reset.
+    #[test]
+    fn a_locked_window_reads_locked_in_every_style_and_on_the_strip() {
+        use base64::Engine as _;
+        let mut s = snapshot();
+        s.session.percent = 100.0;
+        s.details.session_locked = Some("session_limit".to_string());
+        let with_countdown = [
+            GaugeStyle::Speedometer,
+            GaugeStyle::Bar,
+            GaugeStyle::SoftPill,
+        ];
+        for style in ALL_STYLES {
+            let Output::Image(uri) = view(style).output(Some(&s), &[], true, now()) else {
+                panic!("expected an image");
+            };
+            let encoded = uri.trim_start_matches("data:image/svg+xml;base64,");
+            let svg = String::from_utf8(
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                svg.contains(">locked</text>"),
+                with_countdown.contains(&style),
+                "{style:?}: {svg}"
+            );
+            assert!(!svg.contains("2h 10m"), "{style:?}: {svg}");
+        }
+        let Output::Feedback(f) = view(GaugeStyle::Bar).output(Some(&s), &[], false, now()) else {
+            panic!("expected feedback");
+        };
+        assert_eq!(f["detail"], "locked \u{b7} 2h 10m");
+    }
+
     #[test]
     fn every_gauge_style_is_an_image_on_a_keypad_and_unchanged_on_a_dial() {
         let dial = view(GaugeStyle::Speedometer).output(Some(&snapshot()), &[], false, now());
