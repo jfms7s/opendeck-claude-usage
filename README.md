@@ -1,9 +1,9 @@
 # OpenDeck Claude Usage
 
 An [OpenDeck](https://github.com/nekename/OpenDeck) plugin that shows your
-Claude usage on Stream Deck keys, with eight actions - **Usage Gauge**,
+Claude usage on Stream Deck keys, with nine actions - **Usage Gauge**,
 **Session + Weekly**, **Burn Rate**, **Usage Heatmap**, **Usage Sparkline**,
-**Peak Clock**, **Metric Tile**, and **Sessions**. Usage Gauge shows percent used and time
+**Peak Clock**, **Metric Tile**, **Sessions**, and **Weekly by Surface**. Usage Gauge shows percent used and time
 until reset for one of Claude's usage windows - **Session** (5 hour) or
 **Weekly** (7 day).
 
@@ -18,7 +18,8 @@ the key is set to, and needs no custom background color to stay readable.
 Built for Stream Deck keys: put one key per window (or a Session + Weekly key)
 anywhere on the deck for an always-visible usage readout. Most actions also
 work on a dial (Stream Deck + / + XL), where the touch strip shows a live bar,
-percent, and detail text; Metric Tile, Peak Clock and Sessions are key-only.
+percent, and detail text; Metric Tile, Peak Clock, Sessions and Weekly by
+Surface are key-only.
 
 ## Where the data comes from
 
@@ -67,6 +68,14 @@ state - never a crash or a blank display.
 When the answer has no 5-hour window (the API sends `"five_hour": null`,
 as it has for some accounts since November 2026), Session reads as an idle
 window - 0% with no reset time - and the weekly numbers still show.
+
+When Anthropic reports a window as locked (the answer's `locked_reason`),
+Usage Gauge and Session + Weekly say `locked` where the countdown was
+(`locked · 2h 10m`, with the time to reset, on Usage Gauge's dial strip and
+Session + Weekly's horizontal key), instead of a countdown under `100%`. The reason itself is not shown on the key (its
+values are undocumented); the plugin log records it, once each time it
+changes (`usage window locked: session=… weekly=…`). The donut and ring
+styles draw no countdown, so they show only the percent.
 
 Extra usage (pay-as-you-go spend against a monthly cap) is not shown on any
 key. Keys saved with the old **Monthly** window (before 0.21) show Session.
@@ -222,6 +231,20 @@ exited (or, on Linux, whose pid now belongs to another process) is ignored. Only
 runs in a sandbox with its own process ids (e.g. a Flatpak), the plugin
 can't check which processes are alive and trusts the files.
 
+## Using Weekly by Surface
+
+1. Add a **Weekly by Surface** key on a keypad tile. It has no settings.
+2. Under **SHARE OF WEEK** it lists up to four surfaces - **Code** (Claude
+   Code), **Chat**, **Cowork** and **Other** - each with its share of your
+   weekly limit as a percent and a bar. A surface Anthropic adds later shows
+   under its own name, cut to 8 letters.
+3. The rows are shares of the weekly *limit*, as Anthropic reports them in
+   the same answer as the Weekly window (no extra request). They are not
+   added up and need not match the Weekly figure.
+4. It redraws every minute; tap it to refresh now. It says `no breakdown`
+   when Anthropic's answer has none (the field is undocumented and may
+   change or go away), and `no data` when usage can't be read.
+
 ## Colors & thresholds
 
 Usage Gauge, Burn Rate, Session + Weekly and Usage Sparkline keys stay a
@@ -339,6 +362,7 @@ release and record the version you checked them on:
 | Usage keeps updating with only the Claude desktop app open (no CLI session, no editor extension). | not recorded |
 | Metric Tile and Usage Heatmap totals match `ccusage` (or another transcript tool) for the same day. | not recorded |
 | The Metric Tile and Usage Heatmap settings pages list your projects under **Scope** (worktrees folded into their repository), and a project-scoped key counts only that project. | not recorded |
+| A Weekly by Surface key lists Code, Chat, Cowork and Other with readable percents and bars (no text clipped), and the Code share rises after a stretch of Claude Code use. | not recorded |
 | A Sessions key counts the open Claude Code sessions, turns yellow 2 minutes after one finishes or asks for permission (red after 10), and a short press steps through each session. | not recorded |
 | Peak Clock's usage ring is darkest at the hours you actually work, and appears within a minute of OpenDeck starting. | not recorded |
 | `~/.local/state/opendeck-claude-usage/history.jsonl` is created owner-only, only grows when usage changes, and survives a restart. | not recorded |

@@ -99,6 +99,14 @@
 			"Tooltip": "Shows how many Claude Code sessions are running and how long the longest-waiting one has waited for you",
 			"Controllers": ["Keypad"],
 			"States": [{ "Image": "icons/sessions" }]
+		},
+		{
+			"UUID": "com.jfms7s.claudeusage.weeklybysurface",
+			"Name": "Weekly by Surface",
+			"Icon": "icons/weeklybysurface",
+			"Tooltip": "Shows each surface's share of your Claude weekly limit: Claude Code, Chats, Cowork and Other",
+			"Controllers": ["Keypad"],
+			"States": [{ "Image": "icons/weeklybysurface" }]
 		}
 	]
 }

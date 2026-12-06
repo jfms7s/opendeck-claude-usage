@@ -1,4 +1,7 @@
 mod alert;
+mod breakdown;
+mod breakdown_action;
+mod breakdown_icon;
 mod burn;
 mod burn_action;
 mod burn_icon;
@@ -41,6 +44,7 @@ mod tile;
 use std::sync::Arc;
 use std::time::Duration;
 
+use breakdown_action::WeeklyBySurfaceAction;
 use burn_action::BurnRateAction;
 use clock_action::PeakClockAction;
 use combo_action::ComboAction;
@@ -82,6 +86,7 @@ struct Actions {
     metric_tile: MetricTileAction,
     heatmap: HeatmapAction,
     sessions: SessionsAction,
+    weekly_by_surface: WeeklyBySurfaceAction,
 }
 
 impl Actions {
@@ -103,6 +108,7 @@ impl Actions {
             metric_tile,
             heatmap,
             sessions,
+            weekly_by_surface,
         } = self;
         vec![
             uuid(gauge),
@@ -113,13 +119,14 @@ impl Actions {
             uuid(metric_tile),
             uuid(heatmap),
             uuid(sessions),
+            uuid(weekly_by_surface),
         ]
     }
 }
 
 /// Builds every action around one throttled usage cache and one transcript
 /// scanner. This is the only place a usage source is wrapped, so every
-/// action - the hub's four and Metric Tile's Session range - shares one
+/// action - the hub's five and Metric Tile's Session range - shares one
 /// request budget (tested below).
 fn wire(
     api: impl UsageSource + 'static,
@@ -138,6 +145,7 @@ fn wire(
         metric_tile: MetricTileAction::new(Arc::clone(&logs), usage),
         heatmap: HeatmapAction::new(logs),
         sessions: SessionsAction::new(sessions::default_dir()),
+        weekly_by_surface: WeeklyBySurfaceAction::new(Arc::clone(&hub)),
         hub,
     }
 }
@@ -192,6 +200,7 @@ async fn main() -> OpenActionResult<()> {
     register_action(actions.heatmap).await;
     register_action(actions.sparkline).await;
     register_action(actions.sessions).await;
+    register_action(actions.weekly_by_surface).await;
     run(std::env::args().collect()).await
 }
 
