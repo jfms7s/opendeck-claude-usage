@@ -380,6 +380,49 @@ repository); a release that skips a row says so in its notes. Before the release
 the lockfile (except `openaction`, which moves in its own PR) and open Dependabot
 PRs are merged or closed.
 
+## Mutation testing
+
+[cargo-mutants](https://mutants.rs/) 27.1.0 checks that the tests fail when the code
+changes. The settings are in `.cargo/mutants.toml`.
+
+```bash
+cargo install --locked cargo-mutants@27.1.0
+mkdir -p ~/.cache/mutation-tmp
+TMPDIR=~/.cache/mutation-tmp CARGO_BUILD_JOBS=2 cargo mutants -j 2
+```
+
+- **Scope:** `src/` except `src/main.rs` (module wiring), the SVG renderers
+  (`src/styles/`, `src/*_icon.rs`, `src/tile.rs`) and two exclusions for tests that must
+  not reach the network or a credential store. All of `src/` (1745 mutants) took over 45
+  minutes locally, so the renderers, whose output full-SVG tests pin, were left out. Only
+  the whole-body replacements of two functions are excluded; the mutants inside `token`
+  still run. For now the ones replacing `ApiUsageSource::token`'s body (`Ok("xyzzy")`,
+  `Ok("")`) are skipped: they would make
+  `a_missing_credentials_file_fails_before_any_request` send a real request to
+  `api.anthropic.com`. That exclusion goes once the source can take a fake endpoint in
+  tests. The one replacing `ApiUsageSource::with_renewer`'s body with
+  `Default::default()` is skipped too: it would read the real login Keychain on macOS.
+- **Baseline:** 89.2% on 2026-12-05 (1313 mutants: 749 caught, 2 timed out, 91 missed,
+  471 unviable and left out; about 31 minutes locally with `-j 2`). Score = (caught +
+  timeout) / (caught + timeout + missed).
+- **Threshold:** 84 (baseline floor minus 5), the `threshold` input in
+  `.github/workflows/mutation.yml`: the full run fails below it. Raise it as the score
+  improves; don't lower it to get a red run through.
+- **Report:** `mutants.out/` (`missed.txt` lists the survivors, `outcomes.json` the counts,
+  `log/` one log per mutant).
+- **CI:** `.github/workflows/mutation.yml` calls `opendeck-plugin-ci`'s reusable
+  `mutation.yml`. Every Monday at 03:37 UTC (and on demand with
+  `gh workflow run mutation.yml`) it runs every mutant and checks the threshold. On pull
+  requests touching `src/`, `Cargo.toml`, `Cargo.lock` or `.cargo/mutants.toml` it
+  mutates only the changed lines and only reports; it never blocks a merge and is not a
+  required check. Both upload `mutants.out/` as the `mutation-report` artifact (14 days).
+- **Equivalent mutants:** when a surviving mutant can't change behaviour, add an
+  `exclude_re` entry matching its name (as `cargo mutants --list` prints it) to
+  `.cargo/mutants.toml`, with a comment giving the reason. `exclude_re` is also used,
+  temporarily and with a reason, for mutants whose tests would reach the network or a
+  real credential store, until the test gets a seam. Don't skip a mutant just because no
+  test catches it; add the test.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

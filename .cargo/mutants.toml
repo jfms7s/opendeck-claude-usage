@@ -1,0 +1,30 @@
+# cargo-mutants settings (CI: opendeck-plugin-ci's reusable mutation.yml; README "Mutation testing").
+# A mutant gets 3x the unmutated test time before it counts as timed out.
+timeout_multiplier = 3.0
+# main.rs only wires the sources and actions together (logging, the history
+# file, the background loops, openaction::run); its tests run against every
+# mutant, but there is no logic of its own to mutate.
+# The SVG renderers (styles/, the *_icon.rs tiles, tile.rs) are left out to
+# keep a full run under 45 minutes locally: all of src/ took over 45 minutes
+# (1745 mutants). Their output is pinned by full-SVG tests; the data, cache,
+# history and action logic they draw from is mutated.
+exclude_globs = [
+  "src/main.rs",
+  "src/styles/**",
+  "src/*_icon.rs",
+  "src/tile.rs",
+]
+# Tests must never reach the network or a real credential store.
+exclude_re = [
+  # Not equivalent: replacing token() with Ok("xyzzy") or Ok("") makes
+  # api::tests::a_missing_credentials_file_fails_before_any_request send a real
+  # request to api.anthropic.com (with a dummy token), because
+  # ApiUsageSource::new has no seam for the URL or the client. The renewer
+  # tests still pin token() itself. Remove once the source can take a fake
+  # endpoint in tests.
+  "replace ApiUsageSource::token -> ",
+  # Replacing with_renewer with Default::default() builds
+  # ApiUsageSource::default(): on macOS that reads the real login Keychain
+  # (on Linux it recurses until the test timeout).
+  "replace ApiUsageSource::with_renewer -> ",
+]
