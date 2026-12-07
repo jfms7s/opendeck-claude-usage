@@ -5,6 +5,8 @@ use super::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -28,29 +30,27 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 /// `Renewer` (Linux) asks Claude Code to renew it - `claude auth status`
 /// refreshes through Claude Code's own code path - and the credentials
 /// are read again; otherwise the expiry surfaces as a `Credentials` error
-/// until Claude Code (CLI, desktop app or IDE extension) next runs.
+/// until Claude Code (CLI, desktop app or IDE extension) next runs. A token
+/// the API refuses (401/403) is not sent again (`RefusedToken`): reads
+/// answer `Unauthorized` without a request until the stored token changes.
 pub struct ApiUsageSource {
     credentials: CredentialsLocation,
     renewer: Option<Renewer>,
-    client: reqwest::Client,
+    transport: Box<dyn Transport>,
+    refused: RefusedToken,
 }
 
 impl ApiUsageSource {
     pub fn new(credentials: CredentialsLocation) -> Self {
-        // The request carries the user's OAuth token, so it goes nowhere but
-        // the fixed https URL: no redirects (a 3xx is just a failed
-        // request), and never plain http.
-        let client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("opendeck-claude-usage/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .https_only(true)
-            .build()
-            .expect("reqwest client with static config");
+        Self::with_transport(credentials, Box::new(Https::new()))
+    }
+
+    fn with_transport(credentials: CredentialsLocation, transport: Box<dyn Transport>) -> Self {
         Self {
             credentials,
             renewer: None,
-            client,
+            transport,
+            refused: RefusedToken::new(),
         }
     }
 
@@ -648,22 +648,100 @@ fn parse_snapshot(json: &str) -> Result<UsageSnapshot, UsageSourceError> {
 }
 
 /// The error for a non-2xx response: only the status (never the body),
-/// plus `Retry-After` (in seconds) on a 429.
+/// plus `Retry-After` (in seconds) on a 429. A 401 or 403 is the token
+/// being refused, not a failed request.
 fn status_error(status: reqwest::StatusCode, retry_after: Option<&str>) -> UsageSourceError {
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        UsageSourceError::RateLimited {
+    match status {
+        reqwest::StatusCode::TOO_MANY_REQUESTS => UsageSourceError::RateLimited {
             retry_after_secs: retry_after.and_then(|v| v.trim().parse().ok()),
+        },
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+            UsageSourceError::Unauthorized(format!("HTTP {status}"))
         }
-    } else {
-        UsageSourceError::Request(format!("HTTP {status}"))
+        _ => UsageSourceError::Request(format!("HTTP {status}")),
+    }
+}
+
+/// The token the API last refused (401/403), so it is never sent again:
+/// the cache retries a refusal every 30 s, and resending a token that can
+/// only be refused would spend the account's shared rate limit. Kept in
+/// memory as a hash under a per-process random key - never the token
+/// itself - with the refusal's status. Deliberately not `Debug`.
+struct RefusedToken {
+    key: RandomState,
+    /// The refused token's hash and the status it got.
+    refused: Mutex<Option<(u64, String)>>,
+}
+
+impl RefusedToken {
+    fn new() -> Self {
+        Self {
+            key: RandomState::new(),
+            refused: Mutex::new(None),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(u64, String)>> {
+        // Plain data, valid after any panic.
+        self.refused.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The error to answer instead of sending `token`, if it was refused.
+    fn check(&self, token: &str) -> Result<(), UsageSourceError> {
+        let hash = self.key.hash_one(token);
+        match &*self.lock() {
+            Some((refused, status)) if *refused == hash => Err(UsageSourceError::Unauthorized(
+                format!("{status}; not sent again until Claude Code stores a new login"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remembers what `token` got: a refusal holds it back, an accepted
+    /// token clears the record; any other failure says nothing about it.
+    fn record<T>(&self, token: &str, result: &Result<T, UsageSourceError>) {
+        match result {
+            Err(UsageSourceError::Unauthorized(status)) => {
+                *self.lock() = Some((self.key.hash_one(token), status.clone()));
+            }
+            Ok(_) => *self.lock() = None,
+            Err(_) => {}
+        }
+    }
+}
+
+/// Sends the usage request: the one seam between `ApiUsageSource` and the
+/// network, so tests can see what would be sent without sending it.
+#[async_trait]
+trait Transport: Send + Sync {
+    /// The body of a 2xx answer, or the error for anything else.
+    async fn get_usage(&self, token: &str) -> Result<String, UsageSourceError>;
+}
+
+/// The real request to `USAGE_URL`.
+struct Https {
+    client: reqwest::Client,
+}
+
+impl Https {
+    fn new() -> Self {
+        // The request carries the user's OAuth token, so it goes nowhere but
+        // the fixed https URL: no redirects (a 3xx is just a failed
+        // request), and never plain http.
+        let client = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .user_agent(concat!("opendeck-claude-usage/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .build()
+            .expect("reqwest client with static config");
+        Self { client }
     }
 }
 
 #[async_trait]
-impl UsageSource for ApiUsageSource {
-    async fn read(&self) -> Result<UsageSnapshot, UsageSourceError> {
-        let token = self.token().await?;
-
+impl Transport for Https {
+    async fn get_usage(&self, token: &str) -> Result<String, UsageSourceError> {
         let response = self
             .client
             .get(USAGE_URL)
@@ -680,11 +758,21 @@ impl UsageSource for ApiUsageSource {
                 .and_then(|v| v.to_str().ok());
             return Err(status_error(status, retry_after));
         }
-        let body = response
+        response
             .text()
             .await
-            .map_err(|e| UsageSourceError::Request(e.to_string()))?;
-        parse_snapshot(&body)
+            .map_err(|e| UsageSourceError::Request(e.to_string()))
+    }
+}
+
+#[async_trait]
+impl UsageSource for ApiUsageSource {
+    async fn read(&self) -> Result<UsageSnapshot, UsageSourceError> {
+        let token = self.token().await?;
+        self.refused.check(&token)?;
+        let body = self.transport.get_usage(&token).await;
+        self.refused.record(&token, &body);
+        parse_snapshot(&body?)
     }
 }
 
@@ -1584,5 +1672,185 @@ mod renewer_tests {
         let r = Renewer::new(Some(PathBuf::from("home")), None);
         assert_eq!(r.claude(), None);
         assert_eq!(Renewer::new(None, None).claude(), None);
+    }
+}
+
+#[cfg(test)]
+mod refused_token_tests {
+    use super::*;
+    use crate::source::cached::test_support::POLICY;
+    use crate::source::cached::{CachedUsageSource, SharedUsage};
+    use std::sync::Arc;
+
+    const OLD: &str = "sk-ant-oat01-FIXTURE-OLD";
+    const NEW: &str = "sk-ant-oat01-FIXTURE-NEW";
+    const BODY: &str = r#"{"five_hour": {"utilization": 1.0, "resets_at": null},
+        "seven_day": {"utilization": 2.0, "resets_at": null}}"#;
+
+    /// Stands in for the API: records each token it was sent and answers
+    /// `status` for the refused ones, 200 for the rest. No network.
+    #[derive(Clone)]
+    struct FakeApi {
+        sent: Arc<Mutex<Vec<String>>>,
+        refused: Arc<Mutex<Vec<String>>>,
+        status: reqwest::StatusCode,
+    }
+
+    impl FakeApi {
+        fn refusing(token: &str, status: reqwest::StatusCode) -> Self {
+            Self {
+                sent: Arc::default(),
+                refused: Arc::new(Mutex::new(vec![token.to_string()])),
+                status,
+            }
+        }
+
+        fn sent(&self) -> Vec<String> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Transport for FakeApi {
+        async fn get_usage(&self, token: &str) -> Result<String, UsageSourceError> {
+            self.sent.lock().unwrap().push(token.to_string());
+            if self.refused.lock().unwrap().iter().any(|t| t == token) {
+                return Err(status_error(self.status, None));
+            }
+            Ok(BODY.to_string())
+        }
+    }
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        fn with_token(token: &str) -> Self {
+            let f = Self {
+                dir: tempfile::tempdir().unwrap(),
+            };
+            f.store(token);
+            f
+        }
+
+        fn path(&self) -> PathBuf {
+            self.dir.path().join(".credentials.json")
+        }
+
+        /// What Claude Code does when it stores a new login.
+        fn store(&self, token: &str) {
+            let expires = (Utc::now() + chrono::Duration::hours(8)).timestamp_millis();
+            let json = format!(
+                r#"{{"claudeAiOauth": {{"accessToken": "{token}", "refreshToken": "sk-ant-ort01-FIXTURE", "expiresAt": {expires}}}}}"#
+            );
+            std::fs::write(self.path(), json).unwrap();
+        }
+
+        fn source(&self, api: &FakeApi) -> ApiUsageSource {
+            ApiUsageSource::with_transport(
+                CredentialsLocation::File(self.path()),
+                Box::new(api.clone()),
+            )
+        }
+    }
+
+    fn assert_no_token(err: &UsageSourceError) {
+        let text = format!("{err} {err:?}");
+        assert!(!text.contains("FIXTURE"), "error leaks a token: {text}");
+    }
+
+    #[test]
+    fn a_401_or_403_is_unauthorized_and_other_statuses_are_not() {
+        use reqwest::StatusCode;
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let err = status_error(status, None);
+            assert!(
+                matches!(err, UsageSourceError::Unauthorized(ref m) if m.contains(status.as_str())),
+                "{status}: {err:?}"
+            );
+        }
+        for status in [
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::NOT_FOUND,
+        ] {
+            assert!(
+                matches!(status_error(status, None), UsageSourceError::Request(_)),
+                "{status}"
+            );
+        }
+    }
+
+    /// The guard that keeps a short retry from hammering the shared rate
+    /// limit: a refused token is never sent again, and a new one is.
+    #[tokio::test]
+    async fn a_refused_token_is_not_sent_again_until_the_stored_token_changes() {
+        for status in [
+            reqwest::StatusCode::UNAUTHORIZED,
+            reqwest::StatusCode::FORBIDDEN,
+        ] {
+            let f = Fixture::with_token(OLD);
+            let api = FakeApi::refusing(OLD, status);
+            let source = f.source(&api);
+
+            let first = source.read().await.unwrap_err();
+            assert!(
+                matches!(first, UsageSourceError::Unauthorized(_)),
+                "{first:?}"
+            );
+            for _ in 0..3 {
+                let again = source.read().await.unwrap_err();
+                assert!(
+                    matches!(again, UsageSourceError::Unauthorized(_)),
+                    "{again:?}"
+                );
+                assert_no_token(&again);
+            }
+            assert_eq!(api.sent(), [OLD], "{status}: the refused token was resent");
+
+            f.store(NEW);
+            source.read().await.unwrap();
+            assert_eq!(api.sent(), [OLD, NEW], "{status}");
+        }
+    }
+
+    /// Through the cache, as wired in `main.rs`: the 30 s retries after a
+    /// 401 send nothing while the token is the refused one, and the first
+    /// retry after Claude Code stores a new one sends it.
+    #[tokio::test(start_paused = true)]
+    async fn a_changed_token_is_sent_on_the_next_short_retry() {
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing(OLD, reqwest::StatusCode::UNAUTHORIZED);
+        let cached = CachedUsageSource::new(f.source(&api), POLICY);
+
+        cached.read().await.unwrap_err();
+        for _ in 0..4 {
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let err = cached.read().await.unwrap_err();
+            assert!(matches!(err, UsageSourceError::Unauthorized(_)), "{err:?}");
+        }
+        assert_eq!(api.sent(), [OLD]);
+
+        f.store(NEW);
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(cached.read().await.unwrap().session.percent, 1.0);
+        assert_eq!(api.sent(), [OLD, NEW]);
+    }
+
+    /// Only a 401/403 marks a token as refused: after a network failure or
+    /// a 5xx the same token goes out again on the next attempt.
+    #[tokio::test]
+    async fn other_failures_do_not_hold_the_token_back() {
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing(OLD, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+        let source = f.source(&api);
+        assert!(matches!(
+            source.read().await,
+            Err(UsageSourceError::Request(_))
+        ));
+        source.read().await.unwrap_err();
+        assert_eq!(api.sent(), [OLD, OLD]);
     }
 }

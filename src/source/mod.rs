@@ -93,6 +93,11 @@ pub enum UsageSourceError {
     Credentials(String),
     #[error("usage request failed: {0}")]
     Request(String),
+    /// HTTP 401 or 403: the access token was refused (rotated between the
+    /// read and the request, or revoked). The message carries only the
+    /// status, never the token.
+    #[error("usage request refused the access token: {0}")]
+    Unauthorized(String),
     /// HTTP 429 - the per-account limit shared with Claude Code's own
     /// `/usage`. `retry_after_secs` is the response's `Retry-After`, if any.
     #[error("usage request rate-limited (HTTP 429){}", retry_after_secs.map(|s| format!(", retry after {s}s")).unwrap_or_default())]

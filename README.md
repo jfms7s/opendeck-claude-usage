@@ -59,11 +59,17 @@ extensions that show your limits). The plugin makes at most one request
 every three minutes or so (randomly ±10%, so it doesn't stay in step with
 anything else that polls) however many dials, tiles, and taps are involved,
 and none at all while no usage key or dial is on screen. When a request
-fails (a 429 because something else used the allowance, a network blip, an
-expired token), it retries after 6 minutes, then every 10 (or later, if the
+fails (a 429 because something else used the allowance, a network blip, a
+server error), it retries after 6 minutes, then every 10 (or later, if the
 429 says so) and keeps showing the last good numbers meanwhile; only once
 those are more than 15 minutes old does each dial switch to a "no data"
-state - never a crash or a blank display.
+state - never a crash or a blank display. A login problem is different: when
+there is no usable login (signed out, expired and not renewed) the plugin
+sends nothing and looks again every 30 seconds, so the keys pick up a new
+login with the next minute's redraw. A token Anthropic refuses (HTTP 401 or
+403) is never sent again; the plugin waits, checking every 30 seconds, until
+Claude Code stores a new one. The log warns once when such a problem starts,
+not on every check.
 
 When the answer has no 5-hour window (the API sends `"five_hour": null`,
 as it has for some accounts since November 2026), Session reads as an idle
@@ -362,6 +368,7 @@ release and record the version you checked them on:
 | Editing a settings page while a key's style/layout/view/series was changed by a press doesn't undo the press. | not recorded |
 | Removing a key causes no error in the plugin log on the next minute's redraw. | not recorded |
 | With every Claude Code client closed past the access token's expiry, usage keys recover within about 10 minutes (plugin log: "Claude Code renewed the expired OAuth access token"). | not recorded |
+| After `/logout` and `/login` in Claude Code, usage keys update again within about a minute (not 10), and the plugin log has one "retrying every 30s" warning for the signed-out stretch, not one per attempt. | not recorded |
 | Usage keeps updating with only the Claude desktop app open (no CLI session, no editor extension). | not recorded |
 | Metric Tile and Usage Heatmap totals match `ccusage` (or another transcript tool) for the same day. | not recorded |
 | The Metric Tile and Usage Heatmap settings pages list your projects under **Scope** (worktrees folded into their repository), and a project-scoped key counts only that project. | not recorded |

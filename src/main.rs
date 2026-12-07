@@ -66,7 +66,8 @@ use tasks::spawn_supervised;
 /// Code's own `/usage`, so the plugin asks rarely: every 3 minutes (±10%,
 /// so it doesn't stay in step with anything else polling), backing off to
 /// 6 then 10 minutes on failure, and showing the last good numbers for up
-/// to 15 minutes before "no data".
+/// to 15 minutes before "no data". A missing login or a refused token is
+/// retried every 30 s instead (`cached::SHORT_RETRY`), costing no request.
 const USAGE_POLICY: CachePolicy = CachePolicy {
     min_interval: Duration::from_secs(3 * 60),
     jitter: 0.1,
