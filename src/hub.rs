@@ -586,6 +586,15 @@ mod tests {
         assert_eq!(LOGGED_REASON_CHARS, 64);
     }
 
+    /// The cap is at 64 characters: 64 go in whole, 65 lose the last one.
+    #[test]
+    fn a_logged_lock_reason_is_cut_after_64_characters() {
+        let fits = "a".repeat(63) + "é";
+        assert_eq!(logged_reason(Some(&fits)), format!("\"{fits}\""));
+        let over = fits.clone() + "z";
+        assert_eq!(logged_reason(Some(&over)), format!("\"{fits}\"…"));
+    }
+
     #[test]
     fn track_then_untrack_round_trips_through_the_registry() {
         let hub = idle_hub();

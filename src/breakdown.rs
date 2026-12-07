@@ -13,6 +13,11 @@ pub const MAX_ROWS: usize = 4;
 /// it can't run into the percent.
 const NAME_COLUMNS: usize = 8;
 
+/// Most characters of an unknown surface name kept, whatever their width:
+/// zero-width marks cost no columns, so without this a name of hundreds of
+/// them would pass through whole.
+const NAME_CHARS: usize = 32;
+
 /// One surface's row on the key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShareRow {
@@ -43,54 +48,139 @@ fn short_name(share: &SurfaceShare) -> String {
     }
 }
 
-/// The longest start of `name` that fits in `columns`. A wide character
-/// that would cross the edge is dropped whole; a zero-width mark right
-/// after the last kept character stays with it.
+/// The longest start of `name` that fits in `columns` and `NAME_CHARS`. A
+/// wide character that would cross the edge is dropped whole; a zero-width
+/// mark right after the last kept character stays with it, but a joiner or
+/// selector left with nothing to join or select is trimmed.
 fn cut_to_columns(name: &str, columns: usize) -> String {
     let mut used = 0;
     let mut out = String::new();
-    for c in name.chars() {
+    for c in name.chars().take(NAME_CHARS) {
         used += display_width(c);
         if used > columns {
             break;
         }
         out.push(c);
     }
+    trim_dangling_joiners(&mut out);
     out
 }
 
+const ZWJ: char = '\u{200D}';
+
+fn is_variation_selector(c: char) -> bool {
+    matches!(u32::from(c), 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+/// Drops a trailing zero-width joiner (its emoji was cut) and a trailing
+/// variation selector with no character of its own before it. A selector
+/// on a kept character (`❤️`) stays.
+fn trim_dangling_joiners(name: &mut String) {
+    loop {
+        let mut tail = name.chars().rev();
+        let dangling = match (tail.next(), tail.next()) {
+            (Some(ZWJ), _) => true,
+            (Some(last), before) if is_variation_selector(last) => {
+                before.is_none_or(|b| b == ZWJ || is_variation_selector(b))
+            }
+            _ => false,
+        };
+        if !dangling {
+            return;
+        }
+        name.pop();
+    }
+}
+
 /// Columns a character takes, roughly as a terminal would count them: 0
-/// for combining marks, joiners and variation selectors, 2 for East Asian
-/// wide/fullwidth characters and emoji, 1 otherwise. The key's font is
-/// proportional, so this only keeps wide scripts from overflowing; it is a
-/// small table rather than a new dependency for a fallback path.
+/// for combining marks, joiners, variation selectors and tags, 2 for East
+/// Asian wide/fullwidth characters and emoji, 1 otherwise. The key's font
+/// is proportional, so this only keeps wide scripts from overflowing; it is
+/// a small table rather than a new dependency for a fallback path.
+///
+/// The wide ranges follow Unicode 18.0 `EastAsianWidth.txt` (W and F) and
+/// every `Emoji_Presentation` character in `emoji-data.txt`. In the BMP the
+/// emoji are listed one by one, since their neighbours are narrow symbols;
+/// elsewhere ranges are rounded out to whole blocks, so a few narrow or
+/// unassigned characters inside them count 2, which only cuts a name sooner.
 fn display_width(c: char) -> usize {
     match u32::from(c) {
-        // Combining marks, zero-width space/joiners, variation selectors.
+        // Combining marks, zero-width space/joiners, invisible operators,
+        // variation selectors, BOM, tags.
         0x0300..=0x036F
         | 0x1AB0..=0x1AFF
         | 0x1DC0..=0x1DFF
         | 0x200B..=0x200F
+        | 0x2060..=0x2064
         | 0x20D0..=0x20FF
         | 0xFE00..=0xFE0F
         | 0xFE20..=0xFE2F
+        | 0xFEFF
+        | 0xE0000..=0xE007F
         | 0xE0100..=0xE01EF => 0,
-        // Hangul Jamo, CJK and Japanese/Korean blocks, fullwidth forms.
-        0x1100..=0x115F
-        | 0x2E80..=0x303E
-        | 0x3041..=0x33FF
-        | 0x3400..=0x4DBF
-        | 0x4E00..=0x9FFF
-        | 0xA000..=0xA4CF
+        // BMP emoji with emoji presentation.
+        0x231A..=0x231B
+        | 0x23E9..=0x23EC
+        | 0x23F0
+        | 0x23F3
+        | 0x25FD..=0x25FE
+        | 0x2614..=0x2615
+        | 0x2648..=0x2653
+        | 0x267F
+        | 0x2693
+        | 0x26A1
+        | 0x26AA..=0x26AB
+        | 0x26BD..=0x26BE
+        | 0x26C4..=0x26C5
+        | 0x26CE
+        | 0x26D4
+        | 0x26EA
+        | 0x26F2..=0x26F3
+        | 0x26F5
+        | 0x26FA
+        | 0x26FD
+        | 0x2705
+        | 0x270A..=0x270B
+        | 0x2728
+        | 0x274C
+        | 0x274E
+        | 0x2753..=0x2755
+        | 0x2757
+        | 0x2795..=0x2797
+        | 0x27B0
+        | 0x27BF
+        | 0x2B1B..=0x2B1C
+        | 0x2B50
+        | 0x2B55
+        // Other BMP wide: Hangul Jamo, angle brackets, trigrams, CJK and
+        // Japanese/Korean blocks, Hangul Jamo Extended-A, vertical, small
+        // and fullwidth forms.
+        | 0x1100..=0x115F
+        | 0x2329..=0x232A
+        | 0x2630..=0x2637
+        | 0x268A..=0x268F
+        | 0x2E80..=0xA4CF
+        | 0xA960..=0xA97F
         | 0xAC00..=0xD7A3
         | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE4F
+        | 0xFE10..=0xFE19
+        | 0xFE30..=0xFE6F
         | 0xFF00..=0xFF60
         | 0xFFE0..=0xFFE6
-        // Emoji and pictographs, then CJK extensions B and on.
+        // Ideographic symbols, Tangut, Khitan, Kana and Nushu; Tai Xuan
+        // Jing and counting rods.
+        | 0x16FE0..=0x1B2FF
+        | 0x1D300..=0x1D37F
+        // Mahjong, domino and playing cards, enclosed alphanumerics and
+        // ideographs (🆗, 🈁, regional indicators), pictographs, emoticons,
+        // transport, coloured shapes, supplemental symbols and Extended-A
+        // (🩷).
+        | 0x1F000..=0x1F2FF
         | 0x1F300..=0x1F64F
         | 0x1F680..=0x1F6FF
-        | 0x1F900..=0x1F9FF
+        | 0x1F7D0..=0x1F7FF
+        | 0x1F900..=0x1FAFF
+        // CJK extensions B and on.
         | 0x20000..=0x3FFFD => 2,
         _ => 1,
     }
@@ -248,6 +338,40 @@ pub(crate) mod tests {
         assert_eq!(display_width('한'), 2);
         assert_eq!(display_width('Ａ'), 2);
         assert_eq!(display_width('🚀'), 2);
+    }
+
+    /// Emoji with emoji presentation are wide wherever they sit, including
+    /// the BMP dingbats and the newer supplementary blocks.
+    #[test]
+    fn emoji_outside_the_main_blocks_are_wide() {
+        for c in ['⚡', '✅', '✨', '⌚', '🩷', '🈁', '🆗', 'ꥠ'] {
+            assert_eq!(display_width(c), 2, "{c:?} U+{:04X}", u32::from(c));
+        }
+        assert_eq!(first_name("⚡✅🩷⚡✅"), "⚡✅🩷⚡");
+        assert_eq!(first_name("abcdefg✨"), "abcdefg");
+    }
+
+    /// Zero-width characters cost no columns, so the name is also capped at
+    /// 32 characters: 500 zero-width spaces or a letter buried in combining
+    /// marks can't pass through whole.
+    #[test]
+    fn a_zero_width_flood_is_capped() {
+        assert_eq!(first_name(&"\u{200b}".repeat(500)), "\u{200b}".repeat(32));
+        let buried = format!("a{}", "\u{301}".repeat(300));
+        assert_eq!(first_name(&buried), format!("a{}", "\u{301}".repeat(31)));
+    }
+
+    /// A joiner or a lone variation selector left at the end once the emoji
+    /// after it is dropped is trimmed; a selector on a kept emoji stays.
+    #[test]
+    fn no_joiner_dangles_after_the_cut() {
+        let family = "ab\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        assert_eq!(
+            first_name(family),
+            "ab\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
+        );
+        assert_eq!(first_name("abcdefg\u{200d}\u{fe0f}🚀"), "abcdefg");
+        assert_eq!(first_name("abcdefg❤\u{fe0f}xyz"), "abcdefg❤\u{fe0f}");
     }
 
     /// A negative share means nothing; it reads 0%, never `-0%`.

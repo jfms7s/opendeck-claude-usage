@@ -239,7 +239,8 @@ can't check which processes are alive and trusts the files.
    Code), **Chat**, **Cowork** and **Other** - each with its share of your
    weekly limit as a percent and a bar. A surface Anthropic adds later shows
    under its own name, cut to fit (8 letters, or 4 wide ones such as
-   Chinese or Japanese characters).
+   Chinese or Japanese characters or emoji, and never more than 32
+   characters counting accents and other invisible marks).
 3. The rows are shares of the weekly *limit*, as Anthropic reports them in
    the same answer as the Weekly window (no extra request). They are not
    added up and need not match the Weekly figure.
