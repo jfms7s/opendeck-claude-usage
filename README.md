@@ -74,7 +74,8 @@ Usage Gauge and Session + Weekly say `locked` where the countdown was
 (`locked · 2h 10m`, with the time to reset, on Usage Gauge's dial strip and
 Session + Weekly's horizontal key), instead of a countdown under `100%`. The reason itself is not shown on the key (its
 values are undocumented); the plugin log records it, once each time it
-changes (`usage window locked: session=… weekly=…`). The donut and ring
+changes (`usage window locked: session="…" weekly=-`, quoted and cut to 64
+characters). The donut and ring
 styles draw no countdown, so they show only the percent.
 
 Extra usage (pay-as-you-go spend against a monthly cap) is not shown on any
@@ -237,7 +238,9 @@ can't check which processes are alive and trusts the files.
 2. Under **SHARE OF WEEK** it lists up to four surfaces - **Code** (Claude
    Code), **Chat**, **Cowork** and **Other** - each with its share of your
    weekly limit as a percent and a bar. A surface Anthropic adds later shows
-   under its own name, cut to 8 letters.
+   under its own name, cut to fit (8 letters, or 4 wide ones such as
+   Chinese or Japanese characters or emoji, and never more than 32
+   characters counting accents and other invisible marks).
 3. The rows are shares of the weekly *limit*, as Anthropic reports them in
    the same answer as the Weekly window (no extra request). They are not
    added up and need not match the Weekly figure.

@@ -56,6 +56,23 @@ pub type View = Arc<dyn HubView>;
 /// How long a press waits for a usage read before drawing from the cache.
 const REFRESH_DEADLINE: Duration = Duration::from_millis(500);
 
+/// Longest `locked_reason` written to the log, in characters. Far more than
+/// any plausible label (`session_limit` is 13); the value is undocumented.
+const LOGGED_REASON_CHARS: usize = 64;
+
+/// A raw lock reason as it goes in the log: quoted and escaped (`{:?}`), so
+/// it can't break or forge a line, and capped at `LOGGED_REASON_CHARS`
+/// (`…` after the quote when cut). `-` when the window isn't locked.
+fn logged_reason(reason: Option<&str>) -> String {
+    let Some(reason) = reason else {
+        return "-".to_string();
+    };
+    match reason.char_indices().nth(LOGGED_REASON_CHARS) {
+        Some((cut, _)) => format!("{:?}…", &reason[..cut]),
+        None => format!("{reason:?}"),
+    }
+}
+
 pub struct UsageHub {
     source: Arc<dyn SharedUsage>,
     registry: DashMap<String, View>,
@@ -275,8 +292,8 @@ impl UsageHub {
             (None, None) => "usage windows unlocked".to_string(),
             (session, weekly) => format!(
                 "usage window locked: session={} weekly={}",
-                session.as_deref().unwrap_or("-"),
-                weekly.as_deref().unwrap_or("-")
+                logged_reason(session.as_deref()),
+                logged_reason(weekly.as_deref())
             ),
         })
     }
@@ -533,18 +550,49 @@ mod tests {
         assert_eq!(hub.lock_change(&locks(None, None)), None);
         assert_eq!(
             hub.lock_change(&locks(Some("session_limit"), None)),
-            Some("usage window locked: session=session_limit weekly=-".to_string())
+            Some("usage window locked: session=\"session_limit\" weekly=-".to_string())
         );
         assert_eq!(hub.lock_change(&locks(Some("session_limit"), None)), None);
         assert_eq!(
             hub.lock_change(&locks(Some("session_limit"), Some("weekly_limit"))),
-            Some("usage window locked: session=session_limit weekly=weekly_limit".to_string())
+            Some(
+                "usage window locked: session=\"session_limit\" weekly=\"weekly_limit\""
+                    .to_string()
+            )
         );
         assert_eq!(
             hub.lock_change(&locks(None, None)),
             Some("usage windows unlocked".to_string())
         );
         assert_eq!(hub.lock_change(&locks(None, None)), None);
+    }
+
+    /// The reason comes from an undocumented API: it can't forge a log line
+    /// (escaped, one line) or fill the log (capped).
+    #[test]
+    fn a_logged_lock_reason_is_escaped_and_capped() {
+        let hub = idle_hub();
+        assert_eq!(
+            hub.lock_change(&locks(Some("x\nINFO \"forged\""), None)),
+            Some(r#"usage window locked: session="x\nINFO \"forged\"" weekly=-"#.to_string())
+        );
+        let long = "é".repeat(200);
+        let line = hub.lock_change(&locks(None, Some(&long))).unwrap();
+        let expected = format!(
+            "usage window locked: session=- weekly=\"{}\"…",
+            "é".repeat(LOGGED_REASON_CHARS)
+        );
+        assert_eq!(line, expected);
+        assert_eq!(LOGGED_REASON_CHARS, 64);
+    }
+
+    /// The cap is at 64 characters: 64 go in whole, 65 lose the last one.
+    #[test]
+    fn a_logged_lock_reason_is_cut_after_64_characters() {
+        let fits = "a".repeat(63) + "é";
+        assert_eq!(logged_reason(Some(&fits)), format!("\"{fits}\""));
+        let over = fits.clone() + "z";
+        assert_eq!(logged_reason(Some(&over)), format!("\"{fits}\"…"));
     }
 
     #[test]
