@@ -66,7 +66,11 @@ use tasks::spawn_supervised;
 /// Code's own `/usage`, so the plugin asks rarely: every 3 minutes (±10%,
 /// so it doesn't stay in step with anything else polling), backing off to
 /// 6 then 10 minutes on failure, and showing the last good numbers for up
-/// to 15 minutes before "no data".
+/// to 15 minutes before "no data". A missing login or a token refused with
+/// a 401 is retried every 30 s instead (`cached::SHORT_RETRY`), costing no
+/// request: the refused token itself is resent only after
+/// `api::REFUSED_TOKEN_HOLD` (= `max_backoff`) or once a new one is stored.
+/// A 403 and an unreadable credentials store get the normal backoff.
 const USAGE_POLICY: CachePolicy = CachePolicy {
     min_interval: Duration::from_secs(3 * 60),
     jitter: 0.1,
@@ -342,5 +346,12 @@ mod tests {
             USAGE_POLICY.min_interval.mul_f64(1.0 - USAGE_POLICY.jitter)
                 >= Duration::from_secs(160)
         );
+    }
+
+    /// A token refused with a 401 is resent after this hold, so a dead
+    /// token costs no more requests than the backoff it replaced.
+    #[test]
+    fn a_refused_token_is_held_as_long_as_the_longest_backoff() {
+        assert_eq!(source::api::REFUSED_TOKEN_HOLD, USAGE_POLICY.max_backoff);
     }
 }

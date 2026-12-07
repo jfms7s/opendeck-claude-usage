@@ -32,6 +32,32 @@ pub struct CachePolicy {
 /// retry is already "no data" on every key.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
+/// How soon a failure that `retries_soon` is tried again - so the keys
+/// pick up a new login within about this long.
+const SHORT_RETRY: Duration = Duration::from_secs(30);
+
+/// Failures that waiting longer wouldn't help and retrying soon can't
+/// cost a request the rate limit sees: a `Credentials` error (no usable
+/// login) is raised before any request, and the API source holds back a
+/// token that got `Unauthorized` (401) for `api::REFUSED_TOKEN_HOLD` - only
+/// a new one goes out sooner. Neither counts towards the backoff. A
+/// `CredentialsStore` failure is not one of them: a locked Keychain
+/// retried every 30 s would repeat its unlock prompt.
+fn retries_soon(error: &UsageSourceError) -> bool {
+    matches!(
+        error,
+        UsageSourceError::Credentials(_) | UsageSourceError::Unauthorized(_)
+    )
+}
+
+/// Whether a failure is logged as a warning, given the one before it
+/// (`None` after a success). A short-retry failure warns only when it
+/// differs from the one before - a signed-out login would otherwise warn
+/// every 30 s; a backed-off failure always warns.
+fn warns(previous: Option<&UsageSourceError>, error: &UsageSourceError) -> bool {
+    !retries_soon(error) || previous != Some(error)
+}
+
 /// The usage data every action shares: reads go through one throttle, so
 /// however many keys, dials and taps there are, the account's rate limit
 /// (shared with Claude Code's own `/usage`) sees one client. Only
@@ -53,9 +79,13 @@ pub trait SharedUsage: Send + Sync {
 /// - After a success, the inner source isn't hit again for `min_interval`
 ///   (± `jitter`).
 /// - After `n` consecutive failures (a 429 from the shared per-account
-///   rate limit, a network blip, an expired token), the next attempt waits
+///   rate limit, a network blip, a 5xx), the next attempt waits
 ///   `min_interval * 2^n`, capped at `max_backoff` - or longer, if a 429
 ///   said `Retry-After`.
+/// - A missing, signed-out or expired login, or a token refused with a 401
+///   (`retries_soon`), is tried again after `SHORT_RETRY` instead and
+///   doesn't count as a failure. A credentials store that could not be
+///   read is backed off like a failed request.
 /// - While failing, callers keep getting the last successful snapshot until
 ///   it's older than `stale_after`, so one rejected request doesn't flip
 ///   every key to "no data".
@@ -195,6 +225,21 @@ impl<S: UsageSource> SharedUsage for CachedUsageSource<S> {
                     Some(now + jittered(policy.min_interval, policy.jitter, random_unit()));
                 Ok(snapshot)
             }
+            Err(error) if retries_soon(&error) => {
+                if warns(served.last_error.as_ref(), &error) {
+                    log::warn!(
+                        "usage fetch failed, retrying every {}s until it works: {error}",
+                        SHORT_RETRY.as_secs()
+                    );
+                } else {
+                    log::debug!("usage fetch failed again: {error}");
+                }
+                served.last_error = Some(error.clone());
+                schedule.next_attempt = Some(now + SHORT_RETRY);
+                served
+                    .outcome(now, policy.stale_after)
+                    .unwrap_or(Err(error))
+            }
             Err(error) => {
                 schedule.consecutive_failures += 1;
                 let mut delay = backoff(policy, schedule.consecutive_failures);
@@ -252,11 +297,13 @@ mod tests {
 
     /// Counts reads (reporting the count as the session percent, so tests
     /// can tell which read a snapshot came from), fails every read while
-    /// `fail` is set, and takes `delay` (virtual time) to answer.
+    /// `fail` is set (with `error`, else a 429), and takes `delay` (virtual
+    /// time) to answer.
     #[derive(Clone, Default)]
     struct Flaky {
         reads: Arc<AtomicUsize>,
         fail: Arc<AtomicBool>,
+        error: Arc<std::sync::Mutex<Option<UsageSourceError>>>,
         retry_after: Arc<AtomicU64>,
         delay_secs: Arc<AtomicU64>,
     }
@@ -269,6 +316,12 @@ mod tests {
         fn set_failing(&self, fail: bool) {
             self.fail.store(fail, Ordering::SeqCst);
         }
+
+        /// Fails every read with `error` from now on.
+        fn fail_with(&self, error: UsageSourceError) {
+            *self.error.lock().unwrap() = Some(error);
+            self.set_failing(true);
+        }
     }
 
     #[async_trait]
@@ -280,6 +333,9 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(delay)).await;
             }
             if self.fail.load(Ordering::SeqCst) {
+                if let Some(error) = self.error.lock().unwrap().clone() {
+                    return Err(error);
+                }
                 let retry_after = self.retry_after.load(Ordering::SeqCst);
                 return Err(UsageSourceError::RateLimited {
                     retry_after_secs: (retry_after > 0).then_some(retry_after),
@@ -462,6 +518,153 @@ mod tests {
         advance_secs(1).await;
         let _ = cached.read().await;
         assert_eq!(flaky.reads(), 3);
+    }
+
+    fn credentials_error() -> UsageSourceError {
+        UsageSourceError::Credentials("Claude Code is signed out".to_string())
+    }
+
+    fn consecutive_failures(cached: &CachedUsageSource<Flaky>) -> u32 {
+        cached.inner.fetch.try_lock().unwrap().consecutive_failures
+    }
+
+    /// A credentials error is raised before any request, so backing it off
+    /// protects nothing: once the user logs in again, the next read 30 s
+    /// later picks the login up.
+    #[tokio::test(start_paused = true)]
+    async fn a_credentials_error_is_retried_in_30_seconds_not_backed_off() {
+        let (cached, flaky) = cached();
+        flaky.fail_with(credentials_error());
+        cached.read().await.unwrap_err();
+        assert_eq!(consecutive_failures(&cached), 0);
+
+        advance_secs(29).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(flaky.reads(), 1, "retried before 30s");
+        advance_secs(1).await;
+        flaky.set_failing(false);
+        cached.read().await.unwrap();
+        assert_eq!(flaky.reads(), 2);
+        assert_eq!(SHORT_RETRY, Duration::from_secs(30));
+    }
+
+    /// A credentials error between network failures doesn't count as one:
+    /// the backoff carries on from where the network failures left it.
+    #[tokio::test(start_paused = true)]
+    async fn a_credentials_error_leaves_the_failure_count_alone() {
+        let (cached, flaky) = cached();
+        flaky.fail_with(UsageSourceError::Request("offline".to_string()));
+        cached.read().await.unwrap_err(); // failure 1 -> next attempt in 120s
+        advance_secs(120).await;
+        flaky.fail_with(credentials_error());
+        cached.read().await.unwrap_err(); // still 1 -> next attempt in 30s
+        assert_eq!(consecutive_failures(&cached), 1);
+        assert_eq!(flaky.reads(), 2);
+
+        advance_secs(30).await;
+        flaky.fail_with(UsageSourceError::Request("offline".to_string()));
+        cached.read().await.unwrap_err(); // failure 2 -> next attempt in 240s
+        assert_eq!(consecutive_failures(&cached), 2);
+        advance_secs(239).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(flaky.reads(), 3);
+        advance_secs(1).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(flaky.reads(), 4);
+    }
+
+    /// The last good snapshot still stands in for a credentials error,
+    /// exactly as for any other failure.
+    #[tokio::test(start_paused = true)]
+    async fn a_credentials_error_keeps_serving_the_last_good_snapshot() {
+        let (cached, flaky) = cached();
+        cached.read().await.unwrap();
+        advance_secs(60).await;
+        flaky.fail_with(credentials_error());
+        assert_eq!(cached.read().await.unwrap().session.percent, 1.0);
+        assert!(matches!(
+            cached.served().last_error,
+            Some(UsageSourceError::Credentials(_))
+        ));
+    }
+
+    /// The API source holds a refused token back for 10 minutes, so a 401
+    /// can retry as soon as a credentials error: only a new token goes out
+    /// sooner.
+    #[tokio::test(start_paused = true)]
+    async fn an_unauthorized_error_is_retried_in_30_seconds() {
+        let (cached, flaky) = cached();
+        flaky.fail_with(UsageSourceError::Unauthorized("HTTP 401".to_string()));
+        cached.read().await.unwrap_err();
+        assert_eq!(consecutive_failures(&cached), 0);
+        advance_secs(29).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(flaky.reads(), 1);
+        advance_secs(1).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(flaky.reads(), 2);
+    }
+
+    /// Network errors, 5xx, a 403 (often a proxy or region block, not the
+    /// token), parse errors and a credentials store that could not be read
+    /// keep the doubling backoff. A locked Keychain retried every 30 s
+    /// would raise an unlock prompt about every minute.
+    #[tokio::test(start_paused = true)]
+    async fn request_parse_and_store_errors_still_get_the_full_backoff() {
+        for error in [
+            UsageSourceError::Request("connection refused".to_string()),
+            UsageSourceError::Request("HTTP 503 Service Unavailable".to_string()),
+            UsageSourceError::Request("HTTP 403 Forbidden".to_string()),
+            UsageSourceError::Parse("expected value".to_string()),
+            UsageSourceError::CredentialsStore("Keychain read timed out".to_string()),
+            UsageSourceError::CredentialsStore("permission denied".to_string()),
+        ] {
+            let (cached, flaky) = cached();
+            flaky.fail_with(error.clone());
+            cached.read().await.unwrap_err(); // failure 1 -> next attempt in 120s
+            advance_secs(119).await;
+            cached.read().await.unwrap_err();
+            assert_eq!(flaky.reads(), 1, "{error}");
+            advance_secs(1).await;
+            cached.read().await.unwrap_err(); // failure 2 -> next attempt in 240s
+            advance_secs(239).await;
+            cached.read().await.unwrap_err();
+            assert_eq!(flaky.reads(), 2, "{error}");
+            advance_secs(1).await;
+            cached.read().await.unwrap_err();
+            assert_eq!(flaky.reads(), 3, "{error}");
+            assert_eq!(consecutive_failures(&cached), 3, "{error}");
+        }
+    }
+
+    /// A short-retry failure warns once per run of the same error - a
+    /// signed-out login would otherwise warn every 30 s; a backed-off one
+    /// warns every time, as before.
+    #[test]
+    fn repeated_local_errors_warn_only_the_first_time() {
+        let credentials = credentials_error();
+        let other_credentials = UsageSourceError::Credentials("access token expired".to_string());
+        let unauthorized = UsageSourceError::Unauthorized("HTTP 401".to_string());
+        let request = UsageSourceError::Request("offline".to_string());
+        let store = UsageSourceError::CredentialsStore("Keychain read timed out".to_string());
+
+        // The first in a row (after a success: nothing recorded) warns.
+        assert!(warns(None, &credentials));
+        assert!(warns(None, &unauthorized));
+        // The same error again doesn't.
+        assert!(!warns(Some(&credentials), &credentials));
+        assert!(!warns(Some(&unauthorized), &unauthorized));
+        // A new message of the same kind (signed out -> expired) does.
+        assert!(warns(Some(&credentials), &other_credentials));
+        // A store failure is backed off, so it always warns.
+        assert!(warns(Some(&store), &store));
+        // A different error before it starts a new run.
+        assert!(warns(Some(&request), &credentials));
+        assert!(warns(Some(&unauthorized), &credentials));
+        assert!(warns(Some(&credentials), &unauthorized));
+        // Backed-off failures always warn.
+        assert!(warns(Some(&request), &request));
+        assert!(warns(Some(&credentials), &request));
     }
 
     #[test]

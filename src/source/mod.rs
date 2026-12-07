@@ -87,12 +87,29 @@ pub enum WindowKind {
 /// `reqwest::Error`), so they're `Clone` - `CachedUsageSource` hands the
 /// same failed outcome to every caller within its throttle window instead
 /// of re-requesting on each one.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum UsageSourceError {
+    /// There is no usable login right now: no credentials file or Keychain
+    /// item, signed out, unparseable, or expired and not renewed. Raised
+    /// before any request, so the cache retries it soon.
     #[error("no usable Claude credentials: {0}")]
     Credentials(String),
+    /// The credentials store could not be read: `security` failed, timed
+    /// out or was killed, or the file is there but can't be read. Backed
+    /// off like a failed request - retrying a locked Keychain every 30 s
+    /// would repeat its unlock prompt.
+    #[error("could not read Claude credentials: {0}")]
+    CredentialsStore(String),
+    /// Anything else that failed the request, including a 403 (often a
+    /// proxy, region or edge block rather than the token).
     #[error("usage request failed: {0}")]
     Request(String),
+    /// HTTP 401: the access token was refused (rotated between the read
+    /// and the request, or revoked). The same token is then held back for
+    /// 10 minutes or until the stored one changes (`api::RefusedToken`).
+    /// The message carries only the status, never the token.
+    #[error("usage request refused the access token: {0}")]
+    Unauthorized(String),
     /// HTTP 429 - the per-account limit shared with Claude Code's own
     /// `/usage`. `retry_after_secs` is the response's `Retry-After`, if any.
     #[error("usage request rate-limited (HTTP 429){}", retry_after_secs.map(|s| format!(", retry after {s}s")).unwrap_or_default())]
