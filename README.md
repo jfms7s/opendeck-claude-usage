@@ -66,10 +66,14 @@ those are more than 15 minutes old does each dial switch to a "no data"
 state - never a crash or a blank display. A login problem is different: when
 there is no usable login (signed out, expired and not renewed) the plugin
 sends nothing and looks again every 30 seconds, so the keys pick up a new
-login with the next minute's redraw. A token Anthropic refuses (HTTP 401 or
-403) is never sent again; the plugin waits, checking every 30 seconds, until
-Claude Code stores a new one. The log warns once when such a problem starts,
-not on every check.
+login with the next minute's redraw. A token Anthropic refuses (HTTP 401) is
+held back: the plugin checks every 30 seconds and sends a new token as soon
+as Claude Code stores one, and sends the refused one again only after 10
+minutes. A 403 is treated like any other failed request. When the login
+store itself can't be read (the Keychain tool fails or times out, say a locked
+Keychain, or the credentials file is there but unreadable), the plugin backs
+off as for a failed request rather than asking every 30 seconds. The log
+warns once when a login problem starts or changes, not on every check.
 
 When the answer has no 5-hour window (the API sends `"five_hour": null`,
 as it has for some accounts since November 2026), Session reads as an idle

@@ -37,10 +37,12 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 const SHORT_RETRY: Duration = Duration::from_secs(30);
 
 /// Failures that waiting longer wouldn't help and retrying soon can't
-/// cost a request the rate limit sees: a `Credentials` error is raised
-/// before any request, and the API source never resends a token that got
-/// `Unauthorized` - only a new one goes out. Neither counts towards the
-/// backoff.
+/// cost a request the rate limit sees: a `Credentials` error (no usable
+/// login) is raised before any request, and the API source holds back a
+/// token that got `Unauthorized` (401) for `api::REFUSED_TOKEN_HOLD` - only
+/// a new one goes out sooner. Neither counts towards the backoff. A
+/// `CredentialsStore` failure is not one of them: a locked Keychain
+/// retried every 30 s would repeat its unlock prompt.
 fn retries_soon(error: &UsageSourceError) -> bool {
     matches!(
         error,
@@ -49,12 +51,11 @@ fn retries_soon(error: &UsageSourceError) -> bool {
 }
 
 /// Whether a failure is logged as a warning, given the one before it
-/// (`None` after a success). A short-retry failure warns only as the first
-/// of its kind in a row - a signed-out login would otherwise warn every
-/// 30 s; a backed-off failure always warns.
+/// (`None` after a success). A short-retry failure warns only when it
+/// differs from the one before - a signed-out login would otherwise warn
+/// every 30 s; a backed-off failure always warns.
 fn warns(previous: Option<&UsageSourceError>, error: &UsageSourceError) -> bool {
-    !retries_soon(error)
-        || previous.is_none_or(|p| std::mem::discriminant(p) != std::mem::discriminant(error))
+    !retries_soon(error) || previous != Some(error)
 }
 
 /// The usage data every action shares: reads go through one throttle, so
@@ -81,9 +82,10 @@ pub trait SharedUsage: Send + Sync {
 ///   rate limit, a network blip, a 5xx), the next attempt waits
 ///   `min_interval * 2^n`, capped at `max_backoff` - or longer, if a 429
 ///   said `Retry-After`.
-/// - A missing, signed-out or expired login, or a refused token
+/// - A missing, signed-out or expired login, or a token refused with a 401
 ///   (`retries_soon`), is tried again after `SHORT_RETRY` instead and
-///   doesn't count as a failure.
+///   doesn't count as a failure. A credentials store that could not be
+///   read is backed off like a failed request.
 /// - While failing, callers keep getting the last successful snapshot until
 ///   it's older than `stale_after`, so one rejected request doesn't flip
 ///   every key to "no data".
@@ -586,8 +588,9 @@ mod tests {
         ));
     }
 
-    /// The API source never resends a refused token, so a 401/403 can
-    /// retry as soon as a credentials error: only a new token goes out.
+    /// The API source holds a refused token back for 10 minutes, so a 401
+    /// can retry as soon as a credentials error: only a new token goes out
+    /// sooner.
     #[tokio::test(start_paused = true)]
     async fn an_unauthorized_error_is_retried_in_30_seconds() {
         let (cached, flaky) = cached();
@@ -602,13 +605,19 @@ mod tests {
         assert_eq!(flaky.reads(), 2);
     }
 
-    /// Network errors, 5xx and parse errors keep the doubling backoff.
+    /// Network errors, 5xx, a 403 (often a proxy or region block, not the
+    /// token), parse errors and a credentials store that could not be read
+    /// keep the doubling backoff. A locked Keychain retried every 30 s
+    /// would raise an unlock prompt about every minute.
     #[tokio::test(start_paused = true)]
-    async fn request_and_parse_errors_still_get_the_full_backoff() {
+    async fn request_parse_and_store_errors_still_get_the_full_backoff() {
         for error in [
             UsageSourceError::Request("connection refused".to_string()),
             UsageSourceError::Request("HTTP 503 Service Unavailable".to_string()),
+            UsageSourceError::Request("HTTP 403 Forbidden".to_string()),
             UsageSourceError::Parse("expected value".to_string()),
+            UsageSourceError::CredentialsStore("Keychain read timed out".to_string()),
+            UsageSourceError::CredentialsStore("permission denied".to_string()),
         ] {
             let (cached, flaky) = cached();
             flaky.fail_with(error.clone());
@@ -628,7 +637,7 @@ mod tests {
         }
     }
 
-    /// A short-retry failure warns once per run of the same kind - a
+    /// A short-retry failure warns once per run of the same error - a
     /// signed-out login would otherwise warn every 30 s; a backed-off one
     /// warns every time, as before.
     #[test]
@@ -637,14 +646,18 @@ mod tests {
         let other_credentials = UsageSourceError::Credentials("access token expired".to_string());
         let unauthorized = UsageSourceError::Unauthorized("HTTP 401".to_string());
         let request = UsageSourceError::Request("offline".to_string());
+        let store = UsageSourceError::CredentialsStore("Keychain read timed out".to_string());
 
         // The first in a row (after a success: nothing recorded) warns.
         assert!(warns(None, &credentials));
         assert!(warns(None, &unauthorized));
-        // The same kind again doesn't, whatever its message.
+        // The same error again doesn't.
         assert!(!warns(Some(&credentials), &credentials));
-        assert!(!warns(Some(&credentials), &other_credentials));
         assert!(!warns(Some(&unauthorized), &unauthorized));
+        // A new message of the same kind (signed out -> expired) does.
+        assert!(warns(Some(&credentials), &other_credentials));
+        // A store failure is backed off, so it always warns.
+        assert!(warns(Some(&store), &store));
         // A different error before it starts a new run.
         assert!(warns(Some(&request), &credentials));
         assert!(warns(Some(&unauthorized), &credentials));

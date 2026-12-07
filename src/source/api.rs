@@ -31,8 +31,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 /// refreshes through Claude Code's own code path - and the credentials
 /// are read again; otherwise the expiry surfaces as a `Credentials` error
 /// until Claude Code (CLI, desktop app or IDE extension) next runs. A token
-/// the API refuses (401/403) is not sent again (`RefusedToken`): reads
-/// answer `Unauthorized` without a request until the stored token changes.
+/// the API refuses with a 401 is held back (`RefusedToken`): reads answer
+/// `Unauthorized` without a request until the stored token changes or
+/// `REFUSED_TOKEN_HOLD` has passed, when it is sent once more.
 pub struct ApiUsageSource {
     credentials: CredentialsLocation,
     renewer: Option<Renewer>,
@@ -367,15 +368,38 @@ impl CredentialsLocation {
     /// on success its output is the token itself.
     pub async fn read(&self) -> Result<String, UsageSourceError> {
         match self {
-            Self::File(path) => tokio::fs::read_to_string(path)
-                .await
-                .map_err(|e| UsageSourceError::Credentials(e.to_string())),
+            Self::File(path) => {
+                read_credentials_file(path, |e| UsageSourceError::Credentials(e.to_string())).await
+            }
             Self::Keychain(k) => k.read().await,
         }
     }
 }
 
+/// Reads a credentials file. A missing file is no login (`missing` makes
+/// that error), and so is one that isn't text, like one that doesn't parse:
+/// the store answered, but not with a usable login. A file that is there but
+/// can't be read (permissions, I/O, a directory) is a store failure.
+async fn read_credentials_file(
+    path: &Path,
+    missing: impl FnOnce(&std::io::Error) -> UsageSourceError,
+) -> Result<String, UsageSourceError> {
+    tokio::fs::read_to_string(path)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => missing(&e),
+            std::io::ErrorKind::InvalidData => {
+                UsageSourceError::Credentials("credentials file is not text".to_string())
+            }
+            _ => UsageSourceError::CredentialsStore(e.to_string()),
+        })
+}
+
 impl Keychain {
+    /// No item (and no fallback file), or an item that isn't text, is no
+    /// login. `security` failing, timing out or being killed - a locked or
+    /// denied Keychain among them - is a store failure: retrying that soon
+    /// could repeat an unlock prompt.
     async fn read(&self) -> Result<String, UsageSourceError> {
         let child = tokio::process::Command::new(&self.security)
             .args([
@@ -392,13 +416,13 @@ impl Keychain {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| {
-                UsageSourceError::Credentials(format!("could not run security: {}", e.kind()))
+                UsageSourceError::CredentialsStore(format!("could not run security: {}", e.kind()))
             })?;
         let output = tokio::time::timeout(self.timeout, child.wait_with_output())
             .await
-            .map_err(|_| UsageSourceError::Credentials("Keychain read timed out".to_string()))?
+            .map_err(|_| UsageSourceError::CredentialsStore("Keychain read timed out".to_string()))?
             .map_err(|e| {
-                UsageSourceError::Credentials(format!("Keychain read failed: {}", e.kind()))
+                UsageSourceError::CredentialsStore(format!("Keychain read failed: {}", e.kind()))
             })?;
         match output.status.code() {
             Some(0) => String::from_utf8(output.stdout)
@@ -406,13 +430,16 @@ impl Keychain {
                 .map_err(|_| {
                     UsageSourceError::Credentials("Keychain item is not text".to_string())
                 }),
-            Some(SECURITY_ITEM_NOT_FOUND) => tokio::fs::read_to_string(&self.fallback)
+            Some(SECURITY_ITEM_NOT_FOUND) => {
+                read_credentials_file(&self.fallback, |_| {
+                    UsageSourceError::Credentials(NO_LOGIN.to_string())
+                })
                 .await
-                .map_err(|_| UsageSourceError::Credentials(NO_LOGIN.to_string())),
-            Some(code) => Err(UsageSourceError::Credentials(format!(
+            }
+            Some(code) => Err(UsageSourceError::CredentialsStore(format!(
                 "Keychain read failed (security exited {code})"
             ))),
-            None => Err(UsageSourceError::Credentials(
+            None => Err(UsageSourceError::CredentialsStore(
                 "Keychain read failed (security was killed)".to_string(),
             )),
         }
@@ -648,29 +675,42 @@ fn parse_snapshot(json: &str) -> Result<UsageSnapshot, UsageSourceError> {
 }
 
 /// The error for a non-2xx response: only the status (never the body),
-/// plus `Retry-After` (in seconds) on a 429. A 401 or 403 is the token
-/// being refused, not a failed request.
+/// plus `Retry-After` (in seconds) on a 429. A 401 is the token being
+/// refused; a 403 is a failed request like any other, since proxies,
+/// region and edge blocks answer 403 whatever the token.
 fn status_error(status: reqwest::StatusCode, retry_after: Option<&str>) -> UsageSourceError {
     match status {
         reqwest::StatusCode::TOO_MANY_REQUESTS => UsageSourceError::RateLimited {
             retry_after_secs: retry_after.and_then(|v| v.trim().parse().ok()),
         },
-        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
+        reqwest::StatusCode::UNAUTHORIZED => {
             UsageSourceError::Unauthorized(format!("HTTP {status}"))
         }
         _ => UsageSourceError::Request(format!("HTTP {status}")),
     }
 }
 
-/// The token the API last refused (401/403), so it is never sent again:
+/// How long a token refused with a 401 is held back before it is sent once
+/// more. Equal to the cache's longest backoff (`main.rs`'s `USAGE_POLICY`),
+/// so a dead token costs no more requests than a backed-off failure would.
+pub(crate) const REFUSED_TOKEN_HOLD: Duration = Duration::from_secs(10 * 60);
+
+/// The token the API last refused (401), held back for `REFUSED_TOKEN_HOLD`:
 /// the cache retries a refusal every 30 s, and resending a token that can
-/// only be refused would spend the account's shared rate limit. Kept in
-/// memory as a hash under a per-process random key - never the token
-/// itself - with the refusal's status. Deliberately not `Debug`.
+/// only be refused would spend the account's shared rate limit. A one-off
+/// 401 must not block a good token for long, so after the hold it is sent
+/// once more (another 401 starts a new hold). Kept in memory as a hash
+/// under a per-process random key - never the token itself - with the
+/// refusal's status and time. Deliberately not `Debug`.
 struct RefusedToken {
     key: RandomState,
-    /// The refused token's hash and the status it got.
-    refused: Mutex<Option<(u64, String)>>,
+    refused: Mutex<Option<Refusal>>,
+}
+
+struct Refusal {
+    hash: u64,
+    status: String,
+    at: tokio::time::Instant,
 }
 
 impl RefusedToken {
@@ -681,28 +721,37 @@ impl RefusedToken {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(u64, String)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Refusal>> {
         // Plain data, valid after any panic.
         self.refused.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The error to answer instead of sending `token`, if it was refused.
+    /// The error to answer instead of sending `token`, while it is held.
     fn check(&self, token: &str) -> Result<(), UsageSourceError> {
         let hash = self.key.hash_one(token);
         match &*self.lock() {
-            Some((refused, status)) if *refused == hash => Err(UsageSourceError::Unauthorized(
-                format!("{status}; not sent again until Claude Code stores a new login"),
-            )),
+            Some(r) if r.hash == hash && r.at.elapsed() < REFUSED_TOKEN_HOLD => {
+                Err(UsageSourceError::Unauthorized(format!(
+                    "{}; not sent again for {} minutes unless Claude Code stores a new login",
+                    r.status,
+                    REFUSED_TOKEN_HOLD.as_secs() / 60
+                )))
+            }
             _ => Ok(()),
         }
     }
 
-    /// Remembers what `token` got: a refusal holds it back, an accepted
-    /// token clears the record; any other failure says nothing about it.
+    /// Remembers what `token` got: a refusal holds it back (from now), an
+    /// accepted token clears the record; any other failure says nothing
+    /// about it.
     fn record<T>(&self, token: &str, result: &Result<T, UsageSourceError>) {
         match result {
             Err(UsageSourceError::Unauthorized(status)) => {
-                *self.lock() = Some((self.key.hash_one(token), status.clone()));
+                *self.lock() = Some(Refusal {
+                    hash: self.key.hash_one(token),
+                    status: status.clone(),
+                    at: tokio::time::Instant::now(),
+                });
             }
             Ok(_) => *self.lock() = None,
             Err(_) => {}
@@ -772,6 +821,9 @@ impl UsageSource for ApiUsageSource {
         self.refused.check(&token)?;
         let body = self.transport.get_usage(&token).await;
         self.refused.record(&token, &body);
+        // A refusal just recorded answers as every held read will, so the
+        // cache sees one error (and warns once) for the whole hold.
+        self.refused.check(&token)?;
         parse_snapshot(&body?)
     }
 }
@@ -1201,7 +1253,7 @@ mod keychain_tests {
     async fn read(location: &CredentialsLocation) -> Result<String, UsageSourceError> {
         for _ in 0..50 {
             match location.read().await {
-                Err(UsageSourceError::Credentials(msg)) if msg.contains("busy") => {
+                Err(UsageSourceError::CredentialsStore(msg)) if msg.contains("busy") => {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 other => return other,
@@ -1254,41 +1306,89 @@ printf '%s\n' '{JSON}'"#
         assert!(msg.contains("no Claude Code login"), "{msg}");
     }
 
+    /// A Keychain that could not be read (locked, denied, `security`
+    /// failing) is a store failure, backed off - not "no login", which is
+    /// retried every 30 s and would repeat an unlock prompt.
     #[tokio::test]
-    async fn keychain_failure_does_not_leak_output() {
+    async fn keychain_failure_is_a_store_error_and_does_not_leak_output() {
         let dir = tempfile::tempdir().unwrap();
         let script = format!("printf '%s' '{JSON}'; echo 'sk-ant-oat01-secret' >&2; exit 51");
         let location = keychain(fake_security(dir.path(), &script), dir.path().join("none"));
-        let Err(UsageSourceError::Credentials(msg)) = read(&location).await else {
-            panic!("expected a Credentials error");
+        let Err(UsageSourceError::CredentialsStore(msg)) = read(&location).await else {
+            panic!("expected a CredentialsStore error");
         };
         assert!(msg.contains("51"), "{msg}");
         assert!(!msg.contains("secret") && !msg.contains("sk-ant"), "{msg}");
     }
 
     #[tokio::test]
-    async fn keychain_timeout_is_an_error() {
+    async fn keychain_killed_is_a_store_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let location = keychain(
+            fake_security(dir.path(), "kill -9 $$"),
+            dir.path().join("none"),
+        );
+        let Err(UsageSourceError::CredentialsStore(msg)) = read(&location).await else {
+            panic!("expected a CredentialsStore error");
+        };
+        assert!(msg.contains("killed"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn keychain_timeout_is_a_store_error() {
         let dir = tempfile::tempdir().unwrap();
         let location = keychain(
             fake_security(dir.path(), "sleep 5"),
             dir.path().join("none"),
         );
         let started = std::time::Instant::now();
-        let Err(UsageSourceError::Credentials(msg)) = read(&location).await else {
-            panic!("expected a Credentials error");
+        let Err(UsageSourceError::CredentialsStore(msg)) = read(&location).await else {
+            panic!("expected a CredentialsStore error");
         };
         assert!(msg.contains("timed out"), "{msg}");
         assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[tokio::test]
-    async fn a_missing_security_tool_is_an_error() {
+    async fn a_missing_security_tool_is_a_store_error() {
         let dir = tempfile::tempdir().unwrap();
         let location = keychain(dir.path().join("no-such-tool"), dir.path().join("none"));
         assert!(matches!(
             read(&location).await,
+            Err(UsageSourceError::CredentialsStore(_))
+        ));
+    }
+
+    /// No Keychain item and a fallback file that is there but can't be
+    /// read: the store failed, which is not the same as no login.
+    #[tokio::test]
+    async fn keychain_not_found_with_an_unreadable_file_is_a_store_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory stands in for an unreadable file (EISDIR), even as root.
+        let fallback = dir.path().join("credentials-dir");
+        std::fs::create_dir(&fallback).unwrap();
+        let location = keychain(fake_security(dir.path(), "exit 44"), fallback);
+        assert!(matches!(
+            read(&location).await,
+            Err(UsageSourceError::CredentialsStore(_))
+        ));
+    }
+
+    /// The Linux store: a missing file is no login (retried soon); one
+    /// that is there but can't be read is a store failure (backed off).
+    #[tokio::test]
+    async fn a_credentials_file_that_cannot_be_read_is_a_store_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = CredentialsLocation::File(dir.path().join(".credentials.json"));
+        assert!(matches!(
+            missing.read().await,
             Err(UsageSourceError::Credentials(_))
         ));
+        let unreadable = CredentialsLocation::File(dir.path().to_path_buf());
+        let Err(UsageSourceError::CredentialsStore(msg)) = unreadable.read().await else {
+            panic!("expected a CredentialsStore error");
+        };
+        assert!(!msg.is_empty());
     }
 
     #[test]
@@ -1760,60 +1860,123 @@ mod refused_token_tests {
         assert!(!text.contains("FIXTURE"), "error leaks a token: {text}");
     }
 
+    /// Only a 401 says the token was refused. A 403 is as often a proxy,
+    /// region or edge block as a token problem, so it is a failed request
+    /// with the normal backoff, as are the other statuses.
     #[test]
-    fn a_401_or_403_is_unauthorized_and_other_statuses_are_not() {
+    fn a_401_is_unauthorized_and_a_403_is_a_failed_request() {
         use reqwest::StatusCode;
-        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
-            let err = status_error(status, None);
-            assert!(
-                matches!(err, UsageSourceError::Unauthorized(ref m) if m.contains(status.as_str())),
-                "{status}: {err:?}"
-            );
-        }
+        let err = status_error(StatusCode::UNAUTHORIZED, None);
+        assert!(
+            matches!(err, UsageSourceError::Unauthorized(ref m) if m.contains("401")),
+            "{err:?}"
+        );
         for status in [
+            StatusCode::FORBIDDEN,
             StatusCode::INTERNAL_SERVER_ERROR,
             StatusCode::BAD_GATEWAY,
             StatusCode::SERVICE_UNAVAILABLE,
             StatusCode::NOT_FOUND,
         ] {
             assert!(
-                matches!(status_error(status, None), UsageSourceError::Request(_)),
+                matches!(status_error(status, None), UsageSourceError::Request(ref m) if m.contains(status.as_str())),
                 "{status}"
             );
         }
     }
 
     /// The guard that keeps a short retry from hammering the shared rate
-    /// limit: a refused token is never sent again, and a new one is.
-    #[tokio::test]
-    async fn a_refused_token_is_not_sent_again_until_the_stored_token_changes() {
-        for status in [
-            reqwest::StatusCode::UNAUTHORIZED,
-            reqwest::StatusCode::FORBIDDEN,
-        ] {
-            let f = Fixture::with_token(OLD);
-            let api = FakeApi::refusing(OLD, status);
-            let source = f.source(&api);
+    /// limit: within `REFUSED_TOKEN_HOLD` of a 401 the same token is not
+    /// sent again, and a new one is sent at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_token_is_held_back_and_a_changed_one_is_sent_at_once() {
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing(OLD, reqwest::StatusCode::UNAUTHORIZED);
+        let source = f.source(&api);
 
-            let first = source.read().await.unwrap_err();
+        let first = source.read().await.unwrap_err();
+        assert!(
+            matches!(first, UsageSourceError::Unauthorized(_)),
+            "{first:?}"
+        );
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_secs(60)).await;
+            let again = source.read().await.unwrap_err();
             assert!(
-                matches!(first, UsageSourceError::Unauthorized(_)),
-                "{first:?}"
+                matches!(again, UsageSourceError::Unauthorized(_)),
+                "{again:?}"
             );
-            for _ in 0..3 {
-                let again = source.read().await.unwrap_err();
-                assert!(
-                    matches!(again, UsageSourceError::Unauthorized(_)),
-                    "{again:?}"
-                );
-                assert_no_token(&again);
-            }
-            assert_eq!(api.sent(), [OLD], "{status}: the refused token was resent");
-
-            f.store(NEW);
-            source.read().await.unwrap();
-            assert_eq!(api.sent(), [OLD, NEW], "{status}");
+            assert_no_token(&again);
+            // Every held read says the same, so the log warns once.
+            assert_eq!(again.to_string(), first.to_string());
         }
+        assert_eq!(api.sent(), [OLD], "the refused token was resent");
+
+        f.store(NEW);
+        source.read().await.unwrap();
+        assert_eq!(api.sent(), [OLD, NEW]);
+    }
+
+    /// A one-off 401 must not block a token for good: through the cache,
+    /// as wired in `main.rs`, the 30 s retries send nothing for 10 minutes,
+    /// then the same token goes out once; a second 401 holds it another 10
+    /// minutes. A dead token costs one request per 10 minutes - what the
+    /// backoff cost before.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_token_is_sent_once_more_after_the_hold() {
+        assert_eq!(REFUSED_TOKEN_HOLD, Duration::from_secs(10 * 60));
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing(OLD, reqwest::StatusCode::UNAUTHORIZED);
+        let cached = CachedUsageSource::new(f.source(&api), POLICY);
+
+        cached.read().await.unwrap_err();
+        for round in 1..=2 {
+            // 19 short retries: 9.5 minutes, nothing sent.
+            for _ in 0..19 {
+                tokio::time::advance(Duration::from_secs(30)).await;
+                cached.read().await.unwrap_err();
+            }
+            assert_eq!(api.sent().len(), round, "sent within the hold");
+            // At 10 minutes the token goes out once more.
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let err = cached.read().await.unwrap_err();
+            assert!(matches!(err, UsageSourceError::Unauthorized(_)), "{err:?}");
+            assert_eq!(api.sent().len(), round + 1);
+        }
+
+        // Accepted again (the account came back): no longer held.
+        api.refused.lock().unwrap().clear();
+        tokio::time::advance(REFUSED_TOKEN_HOLD).await;
+        cached.read().await.unwrap();
+        assert_eq!(api.sent().len(), 4);
+    }
+
+    /// A 403 says nothing about the token: it is backed off like any failed
+    /// request (6 then 10 minutes in `main.rs`; 2 then 4 under the test
+    /// policy) and the same token goes out on each attempt.
+    #[tokio::test(start_paused = true)]
+    async fn a_403_is_backed_off_and_does_not_hold_the_token_back() {
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing(OLD, reqwest::StatusCode::FORBIDDEN);
+        let cached = CachedUsageSource::new(f.source(&api), POLICY);
+
+        let err = cached.read().await.unwrap_err();
+        assert!(
+            matches!(err, UsageSourceError::Request(ref m) if m.contains("403")),
+            "{err:?}"
+        );
+        tokio::time::advance(Duration::from_secs(119)).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(api.sent(), [OLD], "a 403 was retried before the backoff");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(api.sent(), [OLD, OLD]);
+        tokio::time::advance(Duration::from_secs(239)).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(api.sent(), [OLD, OLD]);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        cached.read().await.unwrap_err();
+        assert_eq!(api.sent(), [OLD, OLD, OLD]);
     }
 
     /// Through the cache, as wired in `main.rs`: the 30 s retries after a
@@ -1839,18 +2002,23 @@ mod refused_token_tests {
         assert_eq!(api.sent(), [OLD, NEW]);
     }
 
-    /// Only a 401/403 marks a token as refused: after a network failure or
-    /// a 5xx the same token goes out again on the next attempt.
+    /// Only a 401 marks a token as refused: after a 403, a network failure
+    /// or a 5xx the same token goes out again on the next attempt.
     #[tokio::test]
     async fn other_failures_do_not_hold_the_token_back() {
-        let f = Fixture::with_token(OLD);
-        let api = FakeApi::refusing(OLD, reqwest::StatusCode::SERVICE_UNAVAILABLE);
-        let source = f.source(&api);
-        assert!(matches!(
-            source.read().await,
-            Err(UsageSourceError::Request(_))
-        ));
-        source.read().await.unwrap_err();
-        assert_eq!(api.sent(), [OLD, OLD]);
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let f = Fixture::with_token(OLD);
+            let api = FakeApi::refusing(OLD, status);
+            let source = f.source(&api);
+            assert!(
+                matches!(source.read().await, Err(UsageSourceError::Request(_))),
+                "{status}"
+            );
+            source.read().await.unwrap_err();
+            assert_eq!(api.sent(), [OLD, OLD], "{status}");
+        }
     }
 }
