@@ -110,6 +110,35 @@ fn is_json_object(line: &str) -> bool {
     )
 }
 
+/// A history file's non-blank lines, by what this version makes of them.
+struct ParsedFile {
+    readings: Vec<Reading>,
+    /// Every non-blank line.
+    lines: usize,
+    /// JSON objects this version can't read (a newer version's format);
+    /// any other unreadable line is a torn write.
+    newer: usize,
+}
+
+impl ParsedFile {
+    fn parse(text: &str) -> Self {
+        let mut file = Self {
+            readings: Vec::new(),
+            lines: 0,
+            newer: 0,
+        };
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            file.lines += 1;
+            match serde_json::from_str(line) {
+                Ok(reading) => file.readings.push(reading),
+                Err(_) if is_json_object(line) => file.newer += 1,
+                Err(_) => {}
+            }
+        }
+        file
+    }
+}
+
 impl HistoryStore {
     /// `state_base()` plus the plugin's own directory.
     pub fn default_path() -> PathBuf {
@@ -153,54 +182,7 @@ impl HistoryStore {
             write_warned: AtomicBool::new(false),
         };
         tighten_dir(&path);
-        // Bytes, decoded lossily: one corrupt byte must only cost its own
-        // line, not fail the whole read.
-        let read = match std::fs::read(&path) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
-                let mut parsed: Vec<Reading> = Vec::new();
-                let mut newer = 0;
-                for line in text.lines() {
-                    match serde_json::from_str(line) {
-                        Ok(reading) => parsed.push(reading),
-                        Err(_) if is_json_object(line) => newer += 1,
-                        Err(_) => {}
-                    }
-                }
-                if newer > 0 && !parsed.is_empty() {
-                    log::warn!(
-                        "usage history {} has {newer} lines this version can't read \
-                         (written by a newer version?); loading the rest and leaving the \
-                         file untouched",
-                        path.display()
-                    );
-                    store.rewritable = false;
-                }
-                if lines > 0 && parsed.is_empty() {
-                    log::warn!(
-                        "usage history {} has {lines} lines but none this version can read \
-                         (written by a newer version?); leaving it untouched",
-                        path.display()
-                    );
-                    store.rewritable = false;
-                    None
-                } else {
-                    Some(parsed)
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                if !store.read_warned.swap(true, Ordering::Relaxed) {
-                    log::warn!(
-                        "could not read usage history {}: {e}; starting with an empty history",
-                        path.display()
-                    );
-                }
-                store.rewritable = false;
-                None
-            }
-        };
+        let read = store.read_file(&path);
         let loaded = read.is_some();
         let mut readings = read.unwrap_or_default();
         let cutoff = now - retention();
@@ -219,6 +201,57 @@ impl HistoryStore {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner) = readings;
         Arc::new(store)
+    }
+
+    /// The file's readings, or `None` when there's nothing to load from it:
+    /// missing, unreadable, or with no line this version can read. Clears
+    /// `rewritable` whenever rewriting the file would lose something.
+    fn read_file(&mut self, path: &Path) -> Option<Vec<Reading>> {
+        // Bytes, decoded lossily: one corrupt byte must only cost its own
+        // line, not fail the whole read.
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                self.keep_readable(path, ParsedFile::parse(&String::from_utf8_lossy(&bytes)))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                if !self.read_warned.swap(true, Ordering::Relaxed) {
+                    log::warn!(
+                        "could not read usage history {}: {e}; starting with an empty history",
+                        path.display()
+                    );
+                }
+                self.rewritable = false;
+                None
+            }
+        }
+    }
+
+    /// The readings of a file that was read, leaving the file untouched
+    /// (not `rewritable`) if any of its lines is a newer version's format.
+    fn keep_readable(&mut self, path: &Path, file: ParsedFile) -> Option<Vec<Reading>> {
+        if file.readings.is_empty() {
+            if file.lines > 0 {
+                log::warn!(
+                    "usage history {} has {} lines but none this version can read \
+                     (written by a newer version?); leaving it untouched",
+                    path.display(),
+                    file.lines
+                );
+                self.rewritable = false;
+                return None;
+            }
+        } else if file.newer > 0 {
+            log::warn!(
+                "usage history {} has {} lines this version can't read \
+                 (written by a newer version?); loading the rest and leaving the \
+                 file untouched",
+                path.display(),
+                file.newer
+            );
+            self.rewritable = false;
+        }
+        Some(file.readings)
     }
 
     /// The readings, even after a panic elsewhere while they were locked:
