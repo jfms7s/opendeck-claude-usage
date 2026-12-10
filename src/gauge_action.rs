@@ -109,28 +109,15 @@ mod tests {
     use super::*;
     use crate::gauge_style::ALL_STYLES;
     use crate::level::{DEFAULT_WATCH, Marks};
-    use crate::source::{MonthlyUsage, WindowUsage};
     use crate::test_support::{assert_feedback_matches_layout, manifest_entry};
+    use crate::test_support::{monthly_on, sample_snapshot};
     use chrono::TimeZone;
     use openaction::Action;
 
     fn snapshot() -> UsageSnapshot {
         UsageSnapshot {
-            session: WindowUsage {
-                percent: 33.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 13, 22, 40, 0).unwrap()),
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 0).unwrap()),
-            },
-            monthly: MonthlyUsage {
-                enabled: true,
-                percent: Some(25.0),
-                used_dollars: Some(12.5),
-                limit_dollars: Some(50.0),
-            },
-            details: Default::default(),
+            monthly: monthly_on(),
+            ..sample_snapshot()
         }
     }
 
@@ -197,7 +184,6 @@ mod tests {
     /// `locked` with the time to reset.
     #[test]
     fn a_locked_window_reads_locked_in_every_style_and_on_the_strip() {
-        use base64::Engine as _;
         let mut s = snapshot();
         s.session.percent = 100.0;
         s.details.session_locked = Some("session_limit".to_string());
@@ -210,13 +196,7 @@ mod tests {
             let Output::Image(uri) = view(style).output(Some(&s), &[], true, now()) else {
                 panic!("expected an image");
             };
-            let encoded = uri.trim_start_matches("data:image/svg+xml;base64,");
-            let svg = String::from_utf8(
-                base64::engine::general_purpose::STANDARD
-                    .decode(encoded)
-                    .unwrap(),
-            )
-            .unwrap();
+            let svg = crate::test_support::decode_svg(&uri);
             assert_eq!(
                 svg.contains(">locked</text>"),
                 with_countdown.contains(&style),

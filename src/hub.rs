@@ -455,31 +455,19 @@ mod tests {
     use crate::gauge_style::GaugeStyle;
     use crate::level::ColorSettings;
     use crate::source::cached::test_support::shared;
-    use crate::source::{MonthlyUsage, UsageSource, WindowKind, WindowUsage};
+    use crate::source::{UsageSource, WindowKind, WindowUsage};
     use crate::sparkline::SparkSettings;
     use crate::sparkline_action::SparkView;
     use crate::surface::test_support::FakeSurface;
+    use crate::test_support::{monthly_on, sample_snapshot};
     use async_trait::async_trait;
     use chrono::TimeZone;
     use std::sync::atomic::AtomicUsize;
 
     fn snapshot() -> UsageSnapshot {
         UsageSnapshot {
-            session: WindowUsage {
-                percent: 33.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 13, 22, 40, 0).unwrap()),
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 0).unwrap()),
-            },
-            monthly: MonthlyUsage {
-                enabled: true,
-                percent: Some(25.0),
-                used_dollars: Some(12.5),
-                limit_dollars: Some(50.0),
-            },
-            details: Default::default(),
+            monthly: monthly_on(),
+            ..sample_snapshot()
         }
     }
 

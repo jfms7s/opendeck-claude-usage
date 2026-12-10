@@ -44,14 +44,7 @@ pub fn build_burn_icon(display: &BurnDisplay) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-
-    fn decode(uri: &str) -> String {
-        let prefix = "data:image/svg+xml;base64,";
-        assert!(uri.starts_with(prefix), "got: {uri}");
-        String::from_utf8(STANDARD.decode(&uri[prefix.len()..]).unwrap()).unwrap()
-    }
+    use crate::test_support::decode_svg as decode;
 
     fn display() -> BurnDisplay {
         BurnDisplay {

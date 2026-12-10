@@ -42,7 +42,7 @@ pub fn window_alert(
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use crate::source::MonthlyUsage;
+    use crate::test_support::{snapshot, window};
     use chrono::{DateTime, Duration, Utc};
 
     pub const R: &str = "2026-09-30T10:00:00Z";
@@ -53,23 +53,10 @@ pub(crate) mod test_support {
 
     /// A snapshot with this session percent and reset time; weekly fixed.
     pub fn snap(session: f64, resets_at: Option<DateTime<Utc>>) -> UsageSnapshot {
-        UsageSnapshot {
-            session: WindowUsage {
-                percent: session,
-                resets_at,
-            },
-            weekly: WindowUsage {
-                percent: 20.0,
-                resets_at: Some(at(R) + Duration::days(3)),
-            },
-            monthly: MonthlyUsage {
-                enabled: false,
-                percent: None,
-                used_dollars: None,
-                limit_dollars: None,
-            },
-            details: Default::default(),
-        }
+        snapshot(
+            window(session, resets_at),
+            window(20.0, Some(at(R) + Duration::days(3))),
+        )
     }
 }
 

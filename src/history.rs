@@ -397,7 +397,8 @@ fn tighten_dir(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{MonthlyUsage, WindowUsage};
+    use crate::source::MonthlyUsage;
+    use crate::test_support::{self, window};
     use chrono::TimeZone;
 
     fn at(hour: u32) -> DateTime<Utc> {
@@ -405,23 +406,7 @@ mod tests {
     }
 
     fn snapshot(session: f64, weekly: f64) -> UsageSnapshot {
-        UsageSnapshot {
-            session: WindowUsage {
-                percent: session,
-                resets_at: Some(at(12)),
-            },
-            weekly: WindowUsage {
-                percent: weekly,
-                resets_at: Some(at(23)),
-            },
-            monthly: MonthlyUsage {
-                enabled: false,
-                percent: None,
-                used_dollars: None,
-                limit_dollars: None,
-            },
-            details: Default::default(),
-        }
+        test_support::snapshot(window(session, Some(at(12))), window(weekly, Some(at(23))))
     }
 
     fn line(r: &Reading) -> String {

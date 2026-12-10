@@ -282,9 +282,10 @@ mod tests {
     use crate::metric::ModelScope;
     use crate::metric::build_metric_display;
     use crate::source::cached::test_support::shared;
-    use crate::source::{MonthlyUsage, UsageSnapshot, UsageSource, UsageSourceError, WindowUsage};
+    use crate::source::{UsageSnapshot, UsageSource, UsageSourceError};
     use crate::surface::test_support::FakeSurface;
     use crate::test_support::manifest_entry;
+    use crate::test_support::{snapshot, window};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -296,23 +297,10 @@ mod tests {
     impl UsageSource for Counting {
         async fn read(&self) -> Result<UsageSnapshot, UsageSourceError> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(UsageSnapshot {
-                session: WindowUsage {
-                    percent: 10.0,
-                    resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(1)),
-                },
-                weekly: WindowUsage {
-                    percent: 10.0,
-                    resets_at: None,
-                },
-                monthly: MonthlyUsage {
-                    enabled: false,
-                    percent: None,
-                    used_dollars: None,
-                    limit_dollars: None,
-                },
-                details: Default::default(),
-            })
+            Ok(snapshot(
+                window(10.0, Some(chrono::Utc::now() + chrono::Duration::hours(1))),
+                window(10.0, None),
+            ))
         }
     }
 
@@ -445,14 +433,7 @@ mod tests {
         let [Output::Image(frame)] = &key.frames()[..] else {
             panic!("expected one frame");
         };
-        let svg = String::from_utf8(
-            base64::Engine::decode(
-                &base64::engine::general_purpose::STANDARD,
-                frame.trim_start_matches("data:image/svg+xml;base64,"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let svg = crate::test_support::decode_svg(frame);
         assert!(svg.contains(">0</text>"), "{svg}");
         assert!(svg.contains("today \u{b7} -home-u-git\u{2026}"), "{svg}");
     }

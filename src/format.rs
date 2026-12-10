@@ -228,7 +228,7 @@ pub fn error_display() -> UsageDisplay {
 mod tests {
     use super::*;
     use crate::level::{ColorSettings, DEFAULT_NORMAL, DEFAULT_WATCH};
-    use crate::source::MonthlyUsage;
+    use crate::test_support::{monthly_on, sample_snapshot};
     use chrono::TimeZone;
 
     fn dt(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
@@ -319,21 +319,8 @@ mod tests {
 
     fn snapshot() -> UsageSnapshot {
         UsageSnapshot {
-            session: WindowUsage {
-                percent: 33.0,
-                resets_at: Some(dt(22, 40, 0)),
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 0).unwrap()),
-            },
-            monthly: MonthlyUsage {
-                enabled: true,
-                percent: Some(25.0),
-                used_dollars: Some(12.5),
-                limit_dollars: Some(50.0),
-            },
-            details: Default::default(),
+            monthly: monthly_on(),
+            ..sample_snapshot()
         }
     }
 

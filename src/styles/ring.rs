@@ -2,7 +2,7 @@
 //! number inside and the window name underneath.
 
 use crate::format::UsageDisplay;
-use crate::styles::{TRACK_COLOR, arc, radial_tick, svg};
+use crate::styles::{TRACK_COLOR, arc, mark_ticks, svg};
 use crate::tile::{self, MUTED_TEXT_COLOR, TEXT_COLOR};
 
 const CX: f64 = 50.0;
@@ -32,14 +32,7 @@ pub fn render(display: &UsageDisplay) -> String {
         WIDTH,
         true,
     );
-    let ticks: String = [
-        display.marks.watch,
-        display.marks.risk,
-        display.marks.critical,
-    ]
-    .iter()
-    .map(|m| radial_tick(CX, CY, R, angle(*m), TICK_HALF))
-    .collect();
+    let ticks = mark_ticks(&display.marks, (CX, CY, R), TICK_HALF, angle);
     let number = tile::text_line(56.0, 24.0, true, TEXT_COLOR, &display.number_text);
     let label = tile::text_line(92.0, 11.0, true, MUTED_TEXT_COLOR, display.label);
     svg(&format!("{track}{progress}{ticks}{number}{label}"))
