@@ -3,16 +3,14 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use openaction::{Action, Instance, OpenActionResult};
 use serde::{Deserialize, Serialize};
 
 use crate::combo::{ComboLayout, combo_feedback};
 use crate::format::{build_display, error_display};
 use crate::history::Reading;
-use crate::hub::{HubView, UsageHub, View};
-use crate::hub_action::{HubActionCore, HubSettings};
+use crate::hub::{HubView, View};
+use crate::hub_action::{Gesture, HubAction, HubSettings};
 use crate::level::ColorSettings;
 use crate::settings::lenient;
 use crate::source::{UsageSnapshot, WindowKind};
@@ -77,75 +75,15 @@ impl HubSettings for ComboSettings {
     }
 
     const SWITCHED: &'static str = "combo layout";
+    const UUID: &'static str = "com.jfms7s.claudeusage.combo";
+    /// Short press flips horizontal/vertical; a long press refreshes.
+    const KEY: Gesture = Gesture::Cycle;
+    const DIAL: Option<Gesture> = Some(Gesture::Refresh);
 }
 
 /// Goes through `HubActionCore` like the other press-cycling actions, so
 /// it gets the same KI-06 / KI-08 press-race handling.
-#[derive(Clone)]
-pub struct ComboAction {
-    core: Arc<HubActionCore<ComboSettings>>,
-}
-
-impl ComboAction {
-    pub fn new(hub: Arc<UsageHub>) -> Self {
-        Self {
-            core: Arc::new(HubActionCore::new(hub)),
-        }
-    }
-}
-
-#[async_trait]
-impl Action for ComboAction {
-    const UUID: &'static str = "com.jfms7s.claudeusage.combo";
-    type Settings = ComboSettings;
-
-    async fn will_appear(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.appear(instance, settings).await
-    }
-
-    async fn did_receive_settings(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.settings_changed(instance, settings).await
-    }
-
-    async fn will_disappear(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.disappear(&instance.instance_id);
-        Ok(())
-    }
-
-    async fn dial_up(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.refresh(instance, settings).await
-    }
-
-    async fn key_down(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.press(&instance.instance_id);
-        Ok(())
-    }
-
-    /// Short press flips horizontal/vertical; a long press refreshes.
-    async fn key_up(&self, instance: &Instance, settings: &Self::Settings) -> OpenActionResult<()> {
-        self.core.release(instance, settings).await
-    }
-}
+pub type ComboAction = HubAction<ComboSettings>;
 
 #[cfg(test)]
 mod tests {
@@ -155,6 +93,7 @@ mod tests {
     use crate::surface::test_support::FakeSurface;
     use crate::test_support::{assert_feedback_matches_layout, manifest_entry};
     use chrono::TimeZone;
+    use openaction::Action;
 
     fn snapshot() -> UsageSnapshot {
         UsageSnapshot {

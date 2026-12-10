@@ -4,17 +4,15 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use openaction::{Action, Instance, OpenActionResult};
 use serde::{Deserialize, Serialize};
 
 use crate::alert::window_alert;
 use crate::format::{build_display, error_display, feedback_for_display};
 use crate::gauge_style::{GaugeStyle, StyleSettings, next_style};
 use crate::history::Reading;
-use crate::hub::{HubView, UsageHub, View};
-use crate::hub_action::{HubActionCore, HubSettings};
+use crate::hub::{HubView, View};
+use crate::hub_action::{Gesture, HubAction, HubSettings};
 use crate::level::ColorSettings;
 use crate::settings::lenient;
 use crate::source::{UsageSnapshot, WindowKind};
@@ -96,75 +94,15 @@ impl HubSettings for UsageGaugeSettings {
     }
 
     const SWITCHED: &'static str = "gauge style";
-}
-
-#[derive(Clone)]
-pub struct UsageGaugeAction {
-    core: Arc<HubActionCore<UsageGaugeSettings>>,
-}
-
-impl UsageGaugeAction {
-    pub fn new(hub: Arc<UsageHub>) -> Self {
-        Self {
-            core: Arc::new(HubActionCore::new(hub)),
-        }
-    }
-}
-
-#[async_trait]
-impl Action for UsageGaugeAction {
     const UUID: &'static str = "com.jfms7s.claudeusage.usagegauge";
-    type Settings = UsageGaugeSettings;
-
-    async fn will_appear(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.appear(instance, settings).await
-    }
-
-    async fn did_receive_settings(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.settings_changed(instance, settings).await
-    }
-
-    async fn will_disappear(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.disappear(&instance.instance_id);
-        Ok(())
-    }
-
-    /// A dial has no styles: pressing it refreshes.
-    async fn dial_up(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.refresh(instance, settings).await
-    }
-
-    async fn key_down(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.press(&instance.instance_id);
-        Ok(())
-    }
-
     /// Short press cycles the ticked styles; a long one (>= 500 ms)
     /// refreshes.
-    async fn key_up(&self, instance: &Instance, settings: &Self::Settings) -> OpenActionResult<()> {
-        self.core.release(instance, settings).await
-    }
+    const KEY: Gesture = Gesture::Cycle;
+    /// A dial has no styles: pressing it refreshes.
+    const DIAL: Option<Gesture> = Some(Gesture::Refresh);
 }
+
+pub type UsageGaugeAction = HubAction<UsageGaugeSettings>;
 
 #[cfg(test)]
 mod tests {
@@ -174,6 +112,7 @@ mod tests {
     use crate::source::{MonthlyUsage, WindowUsage};
     use crate::test_support::{assert_feedback_matches_layout, manifest_entry};
     use chrono::TimeZone;
+    use openaction::Action;
 
     fn snapshot() -> UsageSnapshot {
         UsageSnapshot {
