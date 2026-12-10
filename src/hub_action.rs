@@ -1,13 +1,16 @@
 //! The lifecycle every hub-driven action shares - appear, new settings,
 //! disappear, press, release, refresh - written once, so its ordering
 //! rules (KI-06, KI-08) hold for every action instead of being re-applied
-//! to each by hand. An action supplies only its settings type: what view
-//! the settings draw, and what a short press switches to.
+//! to each by hand. An action supplies only its settings type: its UUID,
+//! what view the settings draw, what a short press switches to, and what a
+//! key or dial press does. The action itself is `HubAction<Settings>`.
 
 use std::sync::Arc;
 
-use openaction::OpenActionResult;
+use async_trait::async_trait;
+use openaction::{Action, Instance, OpenActionResult};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::hub::{UsageHub, View};
 use crate::press::{PressCycler, Release};
@@ -25,6 +28,92 @@ pub trait HubSettings: Clone + Serialize + Send + Sync + 'static {
 
     /// Named in the warning when a switched setting can't be saved.
     const SWITCHED: &'static str;
+
+    /// The action's UUID in the manifest.
+    const UUID: &'static str;
+
+    /// What pressing the key does.
+    const KEY: Gesture;
+
+    /// What pressing the dial does; `None` for an action without one.
+    const DIAL: Option<Gesture>;
+}
+
+/// What a key or dial press does on a hub action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gesture {
+    /// A short press switches to `HubSettings::next`; a long one (>= 500 ms)
+    /// refreshes.
+    Cycle,
+    /// Any press refreshes.
+    Refresh,
+}
+
+/// Every hub-driven action: OpenDeck's events, handed to `HubActionCore`.
+pub struct HubAction<S> {
+    pub(crate) core: Arc<HubActionCore<S>>,
+}
+
+impl<S> Clone for HubAction<S> {
+    fn clone(&self) -> Self {
+        Self {
+            core: Arc::clone(&self.core),
+        }
+    }
+}
+
+impl<S: HubSettings> HubAction<S> {
+    pub fn new(hub: Arc<UsageHub>) -> Self {
+        Self {
+            core: Arc::new(HubActionCore::new(hub)),
+        }
+    }
+}
+
+#[async_trait]
+impl<S: HubSettings + Default + DeserializeOwned> Action for HubAction<S> {
+    const UUID: &'static str = S::UUID;
+    type Settings = S;
+
+    async fn will_appear(&self, instance: &Instance, settings: &S) -> OpenActionResult<()> {
+        self.core.appear(instance, settings).await
+    }
+
+    async fn did_receive_settings(
+        &self,
+        instance: &Instance,
+        settings: &S,
+    ) -> OpenActionResult<()> {
+        self.core.settings_changed(instance, settings).await
+    }
+
+    async fn will_disappear(&self, instance: &Instance, _settings: &S) -> OpenActionResult<()> {
+        self.core.disappear(&instance.instance_id);
+        Ok(())
+    }
+
+    async fn key_down(&self, instance: &Instance, _settings: &S) -> OpenActionResult<()> {
+        self.core.down(&instance.instance_id, S::KEY);
+        Ok(())
+    }
+
+    async fn key_up(&self, instance: &Instance, settings: &S) -> OpenActionResult<()> {
+        self.core.up(instance, settings, S::KEY).await
+    }
+
+    async fn dial_down(&self, instance: &Instance, _settings: &S) -> OpenActionResult<()> {
+        if let Some(gesture) = S::DIAL {
+            self.core.down(&instance.instance_id, gesture);
+        }
+        Ok(())
+    }
+
+    async fn dial_up(&self, instance: &Instance, settings: &S) -> OpenActionResult<()> {
+        match S::DIAL {
+            Some(gesture) => self.core.up(instance, settings, gesture).await,
+            None => Ok(()),
+        }
+    }
 }
 
 pub struct HubActionCore<S> {
@@ -71,6 +160,26 @@ impl<S: HubSettings> HubActionCore<S> {
 
     pub fn press(&self, instance_id: &str) {
         self.presses.down(instance_id);
+    }
+
+    /// A key or dial going down: only a `Cycle` press needs timing.
+    pub fn down(&self, instance_id: &str, gesture: Gesture) {
+        if gesture == Gesture::Cycle {
+            self.press(instance_id);
+        }
+    }
+
+    /// A key or dial coming back up.
+    pub async fn up<T: Surface + ?Sized>(
+        &self,
+        surface: &T,
+        event_settings: &S,
+        gesture: Gesture,
+    ) -> OpenActionResult<()> {
+        match gesture {
+            Gesture::Cycle => self.release(surface, event_settings).await,
+            Gesture::Refresh => self.refresh(surface, event_settings).await,
+        }
     }
 
     /// A key or dial release: a long press refreshes, a short one switches
@@ -157,6 +266,9 @@ pub(crate) mod tests {
         }
 
         const SWITCHED: &'static str = "counter";
+        const UUID: &'static str = "test.counter";
+        const KEY: Gesture = Gesture::Cycle;
+        const DIAL: Option<Gesture> = None;
     }
 
     fn drawn(surface: &FakeSurface) -> Vec<String> {
@@ -213,6 +325,33 @@ pub(crate) mod tests {
         core.settings_changed(&key, &Counter(0)).await.unwrap(); // the PI saved 0
         core.release(&key, &Counter(0)).await.unwrap(); // -> 1 again, not 2
         assert_eq!(drawn(&key).last().map(String::as_str), Some("1"));
+    }
+
+    /// A refresh-only action's press redraws and never switches, however
+    /// short.
+    #[tokio::test]
+    async fn a_refresh_gesture_redraws_without_switching() {
+        let core = HubActionCore::<Counter>::new(idle_hub());
+        let key = FakeSurface::new("ctx1", true);
+        core.appear(&key, &Counter(0)).await.unwrap();
+        core.down("ctx1", Gesture::Refresh);
+        core.up(&key, &Counter(0), Gesture::Refresh).await.unwrap();
+        assert!(key.persisted.lock().unwrap().is_empty());
+        assert!(drawn(&key).iter().all(|frame| frame == "0"));
+    }
+
+    #[tokio::test]
+    async fn a_short_cycle_gesture_switches() {
+        let core = HubActionCore::<Counter>::new(idle_hub());
+        let key = FakeSurface::new("ctx1", true);
+        core.appear(&key, &Counter(0)).await.unwrap();
+        core.down("ctx1", Gesture::Cycle);
+        core.up(&key, &Counter(0), Gesture::Cycle).await.unwrap();
+        assert_eq!(drawn(&key), ["0", "1"]);
+        assert_eq!(
+            key.persisted.lock().unwrap().as_slice(),
+            [serde_json::json!(1)]
+        );
     }
 
     #[tokio::test]

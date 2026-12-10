@@ -3,15 +3,13 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use chrono::{DateTime, Local, Utc};
-use openaction::{Action, Instance, OpenActionResult};
 use serde::{Deserialize, Serialize};
 
 use crate::alert::window_alert;
 use crate::history::Reading;
-use crate::hub::{HubView, UsageHub, View};
-use crate::hub_action::{HubActionCore, HubSettings};
+use crate::hub::{HubView, View};
+use crate::hub_action::{Gesture, HubAction, HubSettings};
 use crate::level::ColorSettings;
 use crate::settings::lenient;
 use crate::source::UsageSnapshot;
@@ -92,84 +90,15 @@ impl HubSettings for SparklineSettings {
     }
 
     const SWITCHED: &'static str = "sparkline series";
-}
-
-#[derive(Clone)]
-pub struct SparklineAction {
-    core: Arc<HubActionCore<SparklineSettings>>,
-}
-
-impl SparklineAction {
-    pub fn new(hub: Arc<UsageHub>) -> Self {
-        Self {
-            core: Arc::new(HubActionCore::new(hub)),
-        }
-    }
-}
-
-#[async_trait]
-impl Action for SparklineAction {
     const UUID: &'static str = "com.jfms7s.claudeusage.sparkline";
-    type Settings = SparklineSettings;
-
-    async fn will_appear(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.appear(instance, settings).await
-    }
-
-    async fn did_receive_settings(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.settings_changed(instance, settings).await
-    }
-
-    async fn will_disappear(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.disappear(&instance.instance_id);
-        Ok(())
-    }
-
-    async fn dial_down(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.press(&instance.instance_id);
-        Ok(())
-    }
-
+    /// Short press cycles the series; a long one refreshes.
+    const KEY: Gesture = Gesture::Cycle;
     /// Same gesture as the key: a dial that only refreshed could never
     /// change series.
-    async fn dial_up(
-        &self,
-        instance: &Instance,
-        settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.release(instance, settings).await
-    }
-
-    async fn key_down(
-        &self,
-        instance: &Instance,
-        _settings: &Self::Settings,
-    ) -> OpenActionResult<()> {
-        self.core.press(&instance.instance_id);
-        Ok(())
-    }
-
-    /// Short press cycles the series; a long one refreshes.
-    async fn key_up(&self, instance: &Instance, settings: &Self::Settings) -> OpenActionResult<()> {
-        self.core.release(instance, settings).await
-    }
+    const DIAL: Option<Gesture> = Some(Gesture::Cycle);
 }
+
+pub type SparklineAction = HubAction<SparklineSettings>;
 
 #[cfg(test)]
 mod tests {
@@ -177,6 +106,7 @@ mod tests {
     use crate::source::WindowKind;
     use crate::sparkline::SparkSeries;
     use crate::test_support::{assert_feedback_matches_layout, manifest_entry};
+    use openaction::Action;
 
     fn view() -> SparkView {
         SparkView {
