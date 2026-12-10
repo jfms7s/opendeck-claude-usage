@@ -119,7 +119,7 @@ pub fn burn_feedback(display: &BurnDisplay) -> Value {
 mod tests {
     use super::*;
     use crate::level::{DEFAULT_CRITICAL, DEFAULT_NORMAL, DEFAULT_WATCH};
-    use crate::source::{MonthlyUsage, WindowUsage};
+    use crate::test_support::sample_snapshot;
     use chrono::TimeZone;
 
     fn at(day: u32, hour: u32, minute: u32) -> DateTime<Utc> {
@@ -129,23 +129,9 @@ mod tests {
     /// Session 17:40-22:40 on the 13th; weekly ends 06:00 on the 17th
     /// (started 06:00 on the 10th, so 18:00 on the 13th is exactly 50%).
     fn snapshot(session_percent: f64) -> UsageSnapshot {
-        UsageSnapshot {
-            session: WindowUsage {
-                percent: session_percent,
-                resets_at: Some(at(13, 22, 40)),
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: Some(at(17, 6, 0)),
-            },
-            monthly: MonthlyUsage {
-                enabled: false,
-                percent: None,
-                used_dollars: None,
-                limit_dollars: None,
-            },
-            details: Default::default(),
-        }
+        let mut snapshot = sample_snapshot();
+        snapshot.session.percent = session_percent;
+        snapshot
     }
 
     fn build(window: WindowKind, metric: BurnMetric, now: DateTime<Utc>) -> BurnDisplay {

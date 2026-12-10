@@ -249,14 +249,7 @@ mod tests {
         let Output::Image(uri) = &key.frames()[0] else {
             panic!("not an image")
         };
-        let svg = String::from_utf8(
-            base64::Engine::decode(
-                &base64::engine::general_purpose::STANDARD,
-                uri.trim_start_matches("data:image/svg+xml;base64,"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
+        let svg = crate::test_support::decode_svg(uri);
         assert!(svg.contains(">0 sessions</text>"), "{svg}");
         assert!(!action.warned.load(Ordering::SeqCst));
     }

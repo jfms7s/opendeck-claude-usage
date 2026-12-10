@@ -150,15 +150,7 @@ mod tests {
         }
     }
 
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-
-    fn decode(uri: &str) -> String {
-        let prefix = "data:image/svg+xml;base64,";
-        assert!(uri.starts_with(prefix), "got: {uri}");
-        let bytes = STANDARD.decode(&uri[prefix.len()..]).unwrap();
-        String::from_utf8(bytes).unwrap()
-    }
+    use crate::test_support::decode_svg as decode;
 
     /// The whole image, byte for byte - the envelope is shared, so a
     /// change to it shows up here.

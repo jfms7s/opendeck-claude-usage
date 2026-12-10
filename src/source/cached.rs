@@ -292,7 +292,7 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::POLICY;
     use super::*;
-    use crate::source::{MonthlyUsage, WindowUsage};
+    use crate::test_support::{snapshot, window};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     /// Counts reads (reporting the count as the session percent, so tests
@@ -341,23 +341,7 @@ mod tests {
                     retry_after_secs: (retry_after > 0).then_some(retry_after),
                 });
             }
-            Ok(UsageSnapshot {
-                session: WindowUsage {
-                    percent: n as f64,
-                    resets_at: None,
-                },
-                weekly: WindowUsage {
-                    percent: 0.0,
-                    resets_at: None,
-                },
-                monthly: MonthlyUsage {
-                    enabled: false,
-                    percent: None,
-                    used_dollars: None,
-                    limit_dollars: None,
-                },
-                details: Default::default(),
-            })
+            Ok(snapshot(window(n as f64, None), window(0.0, None)))
         }
     }
 

@@ -218,7 +218,7 @@ pub fn build_breakdown(snapshot: Option<&UsageSnapshot>) -> BreakdownDisplay {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::source::{MonthlyUsage, WindowUsage};
+    use crate::test_support::{self, window};
 
     pub fn share(key: &str, name: &str, percent: f64) -> SurfaceShare {
         SurfaceShare {
@@ -229,23 +229,7 @@ pub(crate) mod tests {
     }
 
     pub fn snapshot(shares: Vec<SurfaceShare>) -> UsageSnapshot {
-        let mut s = UsageSnapshot {
-            session: WindowUsage {
-                percent: 33.0,
-                resets_at: None,
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: None,
-            },
-            monthly: MonthlyUsage {
-                enabled: false,
-                percent: None,
-                used_dollars: None,
-                limit_dollars: None,
-            },
-            details: Default::default(),
-        };
+        let mut s = test_support::snapshot(window(33.0, None), window(29.0, None));
         s.details.weekly_shares = shares;
         s
     }

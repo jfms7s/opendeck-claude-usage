@@ -89,31 +89,11 @@ pub type ComboAction = HubAction<ComboSettings>;
 mod tests {
     use super::*;
     use crate::hub::test_support::idle_hub;
-    use crate::source::{MonthlyUsage, WindowUsage};
     use crate::surface::test_support::FakeSurface;
+    use crate::test_support::sample_snapshot as snapshot;
     use crate::test_support::{assert_feedback_matches_layout, manifest_entry};
     use chrono::TimeZone;
     use openaction::Action;
-
-    fn snapshot() -> UsageSnapshot {
-        UsageSnapshot {
-            session: WindowUsage {
-                percent: 33.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 13, 22, 40, 0).unwrap()),
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 0).unwrap()),
-            },
-            monthly: MonthlyUsage {
-                enabled: false,
-                percent: None,
-                used_dollars: None,
-                limit_dollars: None,
-            },
-            details: Default::default(),
-        }
-    }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 9, 13, 20, 30, 0).unwrap()
@@ -169,7 +149,6 @@ mod tests {
     /// key and on the strip; the other window keeps its countdown.
     #[test]
     fn a_locked_window_reads_locked_on_the_key_and_strip() {
-        use base64::Engine as _;
         let mut s = snapshot();
         s.weekly.percent = 100.0;
         s.details.weekly_locked = Some("weekly_limit".to_string());
@@ -177,13 +156,7 @@ mod tests {
         else {
             panic!("expected an image");
         };
-        let encoded = uri.trim_start_matches("data:image/svg+xml;base64,");
-        let svg = String::from_utf8(
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .unwrap(),
-        )
-        .unwrap();
+        let svg = crate::test_support::decode_svg(&uri);
         assert!(svg.contains(">locked \u{b7} 3d 9h</text>"), "{svg}");
         assert!(svg.contains(">resets 2h 10m</text>"), "{svg}");
         let Output::Feedback(f) = view(ComboLayout::Horizontal).output(Some(&s), &[], false, now())

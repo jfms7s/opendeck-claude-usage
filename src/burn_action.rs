@@ -77,30 +77,10 @@ pub type BurnRateAction = HubAction<BurnRateSettings>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{MonthlyUsage, WindowUsage};
+    use crate::test_support::sample_snapshot as snapshot;
     use crate::test_support::{assert_feedback_matches_layout, manifest_entry};
     use chrono::TimeZone;
     use openaction::Action;
-
-    fn snapshot() -> UsageSnapshot {
-        UsageSnapshot {
-            session: WindowUsage {
-                percent: 33.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 13, 22, 40, 0).unwrap()),
-            },
-            weekly: WindowUsage {
-                percent: 29.0,
-                resets_at: Some(Utc.with_ymd_and_hms(2026, 9, 17, 6, 0, 0).unwrap()),
-            },
-            monthly: MonthlyUsage {
-                enabled: false,
-                percent: None,
-                used_dollars: None,
-                limit_dollars: None,
-            },
-            details: Default::default(),
-        }
-    }
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 9, 13, 20, 30, 0).unwrap()

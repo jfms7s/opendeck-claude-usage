@@ -229,8 +229,9 @@ mod tests {
     use crate::hub_action::HubSettings;
     use crate::metric::RangeKind;
     use crate::metric_action::MetricTileSettings;
-    use crate::source::{MonthlyUsage, UsageSnapshot, UsageSourceError, WindowUsage};
+    use crate::source::{UsageSnapshot, UsageSourceError};
     use crate::surface::test_support::FakeSurface;
+    use crate::test_support::{snapshot, window};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -241,23 +242,7 @@ mod tests {
     impl UsageSource for Counting {
         async fn read(&self) -> Result<UsageSnapshot, UsageSourceError> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(UsageSnapshot {
-                session: WindowUsage {
-                    percent: 1.0,
-                    resets_at: None,
-                },
-                weekly: WindowUsage {
-                    percent: 1.0,
-                    resets_at: None,
-                },
-                monthly: MonthlyUsage {
-                    enabled: false,
-                    percent: None,
-                    used_dollars: None,
-                    limit_dollars: None,
-                },
-                details: Default::default(),
-            })
+            Ok(snapshot(window(1.0, None), window(1.0, None)))
         }
     }
 

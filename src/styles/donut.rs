@@ -3,7 +3,7 @@
 //! underneath.
 
 use crate::format::UsageDisplay;
-use crate::styles::{TRACK_COLOR, arc, radial_tick, svg};
+use crate::styles::{TRACK_COLOR, arc, mark_ticks, svg};
 use crate::tile::{self, MUTED_TEXT_COLOR, TEXT_COLOR};
 
 const CX: f64 = 50.0;
@@ -44,14 +44,7 @@ pub fn render(display: &UsageDisplay, tracked: bool) -> String {
         let progress = arc(CX, CY, R, START, angle(v), &display.color, WIDTH, true);
         format!("{track}{progress}")
     };
-    let ticks: String = [
-        display.marks.watch,
-        display.marks.risk,
-        display.marks.critical,
-    ]
-    .iter()
-    .map(|m| radial_tick(CX, CY, R, angle(*m), TICK_HALF))
-    .collect();
+    let ticks = mark_ticks(&display.marks, (CX, CY, R), TICK_HALF, angle);
     let number = tile::text_line(55.0, 22.0, true, TEXT_COLOR, &display.number_text);
     let label = tile::text_line(92.0, 11.0, true, MUTED_TEXT_COLOR, display.label);
     svg(&format!("{rings}{ticks}{number}{label}"))

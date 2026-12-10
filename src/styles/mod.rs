@@ -15,6 +15,7 @@ pub mod speedometer;
 
 use crate::format::UsageDisplay;
 use crate::gauge_style::GaugeStyle;
+use crate::level::Marks;
 use crate::tile::{self, TEXT_COLOR};
 
 /// The keypad image for a Usage Gauge in `style`, as the data URI
@@ -89,6 +90,20 @@ pub fn radial_tick(cx: f64, cy: f64, r: f64, deg: f64, half: f64) -> String {
     format!(
         r#"<line x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}" stroke="{TEXT_COLOR}" stroke-width="1.5" />"#
     )
+}
+
+/// A `radial_tick` at each of the Watch, Risk and Critical marks;
+/// `angle` turns a percent into the ring's degrees.
+pub fn mark_ticks(
+    marks: &Marks,
+    (cx, cy, r): (f64, f64, f64),
+    half: f64,
+    angle: impl Fn(f64) -> f64,
+) -> String {
+    [marks.watch, marks.risk, marks.critical]
+        .iter()
+        .map(|m| radial_tick(cx, cy, r, angle(*m), half))
+        .collect()
 }
 
 #[cfg(test)]
