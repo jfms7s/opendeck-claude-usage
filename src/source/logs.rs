@@ -156,34 +156,46 @@ fn parse_line(line: &str, models: &mut HashSet<Arc<str>>) -> Option<Parsed> {
     let timestamp = DateTime::parse_from_rfc3339(raw.timestamp.as_deref()?)
         .ok()?
         .with_timezone(&Utc);
-    let model = match models.get(model.as_str()) {
-        Some(interned) => Arc::clone(interned),
-        None => {
-            let interned: Arc<str> = model.into();
-            models.insert(Arc::clone(&interned));
-            interned
-        }
-    };
     Some(Parsed {
         key: message
             .id
             .as_deref()
             .map(|id| message_key(id, raw.request_id.as_deref())),
-        entry: LogEntry {
-            timestamp,
-            model,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens,
-            cache_creation_1h_input_tokens: usage
-                .cache_creation
-                .map_or(0, |c| c.ephemeral_1h_input_tokens)
-                .min(usage.cache_creation_input_tokens),
-            cache_read_input_tokens: usage.cache_read_input_tokens,
-            project: Arc::default(),
-        },
+        entry: usage.entry(timestamp, intern(models, &model)),
         cwd: raw.cwd,
     })
+}
+
+impl RawUsage {
+    /// The entry for a turn with this usage; its project is filled in by
+    /// the caller, which knows which transcript it came from.
+    fn entry(self, timestamp: DateTime<Utc>, model: Arc<str>) -> LogEntry {
+        LogEntry {
+            timestamp,
+            model,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_creation_input_tokens: self.cache_creation_input_tokens,
+            cache_creation_1h_input_tokens: self
+                .cache_creation
+                .map_or(0, |c| c.ephemeral_1h_input_tokens)
+                .min(self.cache_creation_input_tokens),
+            cache_read_input_tokens: self.cache_read_input_tokens,
+            project: Arc::default(),
+        }
+    }
+}
+
+/// The one shared copy of `value` in `set`, added on first sight.
+fn intern(set: &mut HashSet<Arc<str>>, value: &str) -> Arc<str> {
+    match set.get(value) {
+        Some(interned) => Arc::clone(interned),
+        None => {
+            let interned: Arc<str> = value.into();
+            set.insert(Arc::clone(&interned));
+            interned
+        }
+    }
 }
 
 /// Where a worktree's path continues below its repository: Claude Code's
@@ -281,15 +293,7 @@ impl Store {
             .and_then(|rel| rel.components().next())
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .unwrap_or_default();
-        let id = project_id(&folder);
-        match self.projects.get(id) {
-            Some(interned) => Arc::clone(interned),
-            None => {
-                let interned: Arc<str> = id.into();
-                self.projects.insert(Arc::clone(&interned));
-                interned
-            }
-        }
+        intern(&mut self.projects, project_id(&folder))
     }
 
     /// Every project with usage, most recently used first.
@@ -423,6 +427,44 @@ impl Listing {
     fn is_unreadable(&self, path: &Path) -> bool {
         self.unreadable.iter().any(|dir| path.starts_with(dir))
     }
+
+    /// Adds every transcript under `entries`, a directory `depth` levels
+    /// below the projects folder.
+    fn walk(&mut self, entries: std::fs::ReadDir, depth: usize) {
+        for entry in entries.flatten() {
+            self.visit(entry.path(), depth);
+        }
+    }
+
+    /// Adds `path` if it is a transcript, or what's under it if it is a
+    /// directory (and not too deep).
+    fn visit(&mut self, path: PathBuf, depth: usize) {
+        // Follows symlinks, like the directories it came from.
+        let meta = match std::fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) => return self.skip(path, &e),
+        };
+        if meta.is_dir() {
+            if depth < MAX_DEPTH {
+                match std::fs::read_dir(&path) {
+                    Ok(entries) => self.walk(entries, depth + 1),
+                    Err(e) => self.skip(path, &e),
+                }
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            && let Ok(mtime) = meta.modified()
+        {
+            self.files.push((path, meta.len(), mtime));
+        }
+    }
+
+    /// A path that couldn't be read: recorded as unreadable unless it is
+    /// simply gone.
+    fn skip(&mut self, path: PathBuf, e: &std::io::Error) {
+        if is_transient(e) {
+            self.unreadable.push(path);
+        }
+    }
 }
 
 /// An I/O error that means "exists but can't be read now" rather than "gone".
@@ -538,37 +580,9 @@ impl LogUsageSource {
     /// no projects yet, or really removed). A sub-directory or file that
     /// exists but can't be read is recorded in `unreadable`, not dropped.
     fn list_files(projects_dir: &Path) -> std::io::Result<Listing> {
-        fn walk_entries(entries: std::fs::ReadDir, depth: usize, out: &mut Listing) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                // Follows symlinks, like the directories it came from.
-                let meta = match std::fs::metadata(&path) {
-                    Ok(meta) => meta,
-                    Err(e) => {
-                        if is_transient(&e) {
-                            out.unreadable.push(path);
-                        }
-                        continue;
-                    }
-                };
-                if meta.is_dir() {
-                    if depth < MAX_DEPTH {
-                        match std::fs::read_dir(&path) {
-                            Ok(entries) => walk_entries(entries, depth + 1, out),
-                            Err(e) if is_transient(&e) => out.unreadable.push(path),
-                            Err(_) => {}
-                        }
-                    }
-                } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                    && let Ok(mtime) = meta.modified()
-                {
-                    out.files.push((path, meta.len(), mtime));
-                }
-            }
-        }
         let mut listing = Listing::default();
         match std::fs::read_dir(projects_dir) {
-            Ok(entries) => walk_entries(entries, 1, &mut listing),
+            Ok(entries) => listing.walk(entries, 1),
             Err(e) if !is_transient(&e) => {}
             Err(e) => return Err(e),
         }
@@ -608,72 +622,90 @@ impl LogUsageSource {
         let walk_started = Instant::now();
         let listing = Self::list_files(projects_dir);
         let mut store = Self::lock(store);
-        if store.last_walk.is_some_and(|at| at > walk_started) {
-            // A concurrent call started walking after this one and has
-            // already applied its (newer) listing: this one is stale.
-            return Arc::clone(&store.entries);
-        }
-        let listing = match listing {
-            Ok(listing) => listing,
-            Err(e) => {
-                // Not "every transcript was deleted": keep what we have
-                // and try again next call.
-                if !store.listing_failed {
-                    log::warn!(
-                        "can't list Claude Code transcripts in {}: {e}; keeping the last results",
-                        projects_dir.display()
-                    );
-                }
-                store.listing_failed = true;
-                return Arc::clone(&store.entries);
+        // A concurrent call that started walking after this one and has
+        // already applied its (newer) listing makes this one stale.
+        if !store.last_walk.is_some_and(|at| at > walk_started) {
+            match listing {
+                Ok(listing) => store.apply(projects_dir, listing, walk_started),
+                Err(e) => store.listing_failed(projects_dir, &e),
             }
-        };
+        }
+        Arc::clone(&store.entries)
+    }
+}
+
+impl Store {
+    /// Catches up with a fresh listing of `projects_dir`: reads what each
+    /// transcript gained since the last scan, or starts over if one
+    /// vanished or shrank.
+    fn apply(&mut self, projects_dir: &Path, listing: Listing, walk_started: Instant) {
+        if self.rewritten(&listing) {
+            self.start_over();
+        }
+        for (path, len, mtime) in listing.files {
+            self.catch_up(projects_dir, path, len, mtime);
+        }
+        self.listing_failed = false;
+        self.last_walk = Some(walk_started);
+    }
+
+    /// Whether a known transcript vanished or shrank. A known transcript
+    /// under a path that couldn't be read is kept as it is, not taken for
+    /// deleted.
+    fn rewritten(&self, listing: &Listing) -> bool {
         let present: HashSet<&Path> = listing.files.iter().map(|(p, _, _)| p.as_path()).collect();
-        // A known transcript under a path that couldn't be read is kept as
-        // it is, not taken for deleted.
-        let rewritten = store
-            .files
+        self.files
             .keys()
             .any(|p| !present.contains(p.as_path()) && !listing.is_unreadable(p))
             || listing
                 .files
                 .iter()
-                .any(|(path, len, _)| store.files.get(path).is_some_and(|seen| *len < seen.offset));
-        if rewritten {
-            // Dedup can't tell which entries only the vanished or shortened
-            // file held, so start over (rare: Claude Code only deletes old
-            // transcripts).
-            let models = std::mem::take(&mut store.models);
-            let projects = std::mem::take(&mut store.projects);
-            let project_names = std::mem::take(&mut store.project_names);
-            *store = Store {
-                models,
-                projects,
-                project_names,
-                ..Store::default()
-            };
+                .any(|(path, len, _)| self.files.get(path).is_some_and(|seen| *len < seen.offset))
+    }
+
+    /// Drops every entry and file state, keeping only the interned names.
+    /// Dedup can't tell which entries only a vanished or shortened file
+    /// held, so this is the only safe answer (rare: Claude Code only
+    /// deletes old transcripts).
+    fn start_over(&mut self) {
+        *self = Store {
+            models: std::mem::take(&mut self.models),
+            projects: std::mem::take(&mut self.projects),
+            project_names: std::mem::take(&mut self.project_names),
+            ..Store::default()
+        };
+    }
+
+    /// Reads whatever `path` gained since it was last seen.
+    fn catch_up(&mut self, projects_dir: &Path, path: PathBuf, len: u64, mtime: SystemTime) {
+        let seen = self.files.get(&path).copied();
+        if seen.is_some_and(|s| s.len == len && s.mtime == mtime) {
+            return;
         }
-        for (path, len, mtime) in listing.files {
-            let seen = store.files.get(&path).copied();
-            if seen.is_some_and(|s| s.len == len && s.mtime == mtime) {
-                continue;
+        let from = seen.map_or(0, |s| s.offset);
+        let offset = if len > from {
+            let project = self.project_of(projects_dir, &path);
+            match self.read_from(&path, &project, from, len) {
+                Some(offset) => offset,
+                // Couldn't open it: keep the old state, retry next scan.
+                None => return,
             }
-            let from = seen.map_or(0, |s| s.offset);
-            let offset = if len > from {
-                let project = store.project_of(projects_dir, &path);
-                match store.read_from(&path, &project, from, len) {
-                    Some(offset) => offset,
-                    // Couldn't open it: keep the old state, retry next scan.
-                    None => continue,
-                }
-            } else {
-                from
-            };
-            store.files.insert(path, FileState { len, mtime, offset });
+        } else {
+            from
+        };
+        self.files.insert(path, FileState { len, mtime, offset });
+    }
+
+    /// Not "every transcript was deleted": the entries are kept and the
+    /// listing is tried again next call. Warns once per run of failures.
+    fn listing_failed(&mut self, projects_dir: &Path, e: &std::io::Error) {
+        if !self.listing_failed {
+            log::warn!(
+                "can't list Claude Code transcripts in {}: {e}; keeping the last results",
+                projects_dir.display()
+            );
         }
-        store.listing_failed = false;
-        store.last_walk = Some(walk_started);
-        Arc::clone(&store.entries)
+        self.listing_failed = true;
     }
 }
 

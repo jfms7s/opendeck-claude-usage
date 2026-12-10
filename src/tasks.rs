@@ -18,15 +18,21 @@ use tokio::sync::Notify;
 /// straight away doesn't spin.
 const RESTART_DELAY: Duration = Duration::from_secs(5);
 
-/// Spawns `make()`'s future and keeps it running: if it panics (or
-/// returns, which these loops never should), the panic is logged and a
-/// fresh one is started after `RESTART_DELAY`.
-pub fn spawn_supervised<F, Fut>(name: &'static str, make: F) -> tokio::task::JoinHandle<()>
+/// Spawns `run(owner)` - a loop method, run on a clone of the action or
+/// hub that owns it - and keeps it running: if it panics (or returns,
+/// which these loops never should), the panic is logged and a fresh one is
+/// started on a new clone after `RESTART_DELAY`.
+pub fn spawn_supervised<T, F, Fut>(
+    name: &'static str,
+    owner: T,
+    run: F,
+) -> tokio::task::JoinHandle<()>
 where
-    F: FnMut() -> Fut + Send + 'static,
+    T: Clone + Send + 'static,
+    F: Fn(T) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    tokio::spawn(supervise(name, make, RESTART_DELAY))
+    tokio::spawn(supervise(name, move || run(owner.clone()), RESTART_DELAY))
 }
 
 async fn supervise<F, Fut>(name: &'static str, mut make: F, restart_delay: Duration)
@@ -112,6 +118,26 @@ mod tests {
         ));
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+        handle.abort();
+    }
+
+    /// Each run gets its own clone of the owner.
+    #[tokio::test]
+    async fn a_supervised_loop_runs_on_a_clone_of_its_owner() {
+        let owner = Arc::new(AtomicUsize::new(0));
+        let handle = spawn_supervised("test loop", Arc::clone(&owner), |owner| async move {
+            owner.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while owner.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the loop never ran");
+        // This test's, the one kept for restarts, and the running loop's.
+        assert_eq!(Arc::strong_count(&owner), 3);
         handle.abort();
     }
 

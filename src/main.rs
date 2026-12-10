@@ -154,6 +154,19 @@ fn wire(
     }
 }
 
+/// Recorded %-of-limit readings for Usage Sparkline, kept in a small file
+/// under the state dir (`paths::state_base`: ~/.local/state on Linux,
+/// ~/Library/Application Support on macOS, or $XDG_STATE_HOME) so trends
+/// survive restarts. Loading reads and rewrites the file - kept off the
+/// async threads.
+async fn load_history() -> Arc<HistoryStore> {
+    tokio::task::spawn_blocking(|| {
+        HistoryStore::load(HistoryStore::default_path(), chrono::Utc::now())
+    })
+    .await
+    .expect("loading usage history panicked")
+}
+
 // Two workers are plenty: the plugin's work is a few renders a minute, and
 // file I/O goes to the blocking pool.
 #[tokio::main(worker_threads = 2)]
@@ -165,36 +178,38 @@ async fn main() -> OpenActionResult<()> {
         env!("CARGO_PKG_VERSION")
     );
 
-    // Recorded %-of-limit readings for Usage Sparkline, kept in a small
-    // file under the state dir (`paths::state_base`: ~/.local/state on
-    // Linux, ~/Library/Application Support on macOS, or $XDG_STATE_HOME)
-    // so trends survive restarts. Loading reads and rewrites the file -
-    // keep that off the async threads.
-    let history = tokio::task::spawn_blocking(|| {
-        HistoryStore::load(HistoryStore::default_path(), chrono::Utc::now())
-    })
-    .await
-    .expect("loading usage history panicked");
-
     let actions = wire(
         ApiUsageSource::default(),
-        history,
+        load_history().await,
         LogUsageSource::default(),
     );
 
     // Each background loop restarts (and logs why) if it ever panics.
-    let hub = Arc::clone(&actions.hub);
-    spawn_supervised("usage poll loop", move || Arc::clone(&hub).poll_loop());
-    let clock = actions.clock.clone();
-    spawn_supervised("peak clock tick loop", move || clock.clone().tick_loop());
-    let metric_tile = actions.metric_tile.clone();
-    spawn_supervised("metric tile tick loop", move || {
-        metric_tile.clone().tick_loop()
-    });
-    let heatmap = actions.heatmap.clone();
-    spawn_supervised("heatmap tick loop", move || heatmap.clone().tick_loop());
-    let sessions = actions.sessions.clone();
-    spawn_supervised("sessions tick loop", move || sessions.clone().tick_loop());
+    spawn_supervised(
+        "usage poll loop",
+        Arc::clone(&actions.hub),
+        UsageHub::poll_loop,
+    );
+    spawn_supervised(
+        "peak clock tick loop",
+        actions.clock.clone(),
+        PeakClockAction::tick_loop,
+    );
+    spawn_supervised(
+        "metric tile tick loop",
+        actions.metric_tile.clone(),
+        MetricTileAction::tick_loop,
+    );
+    spawn_supervised(
+        "heatmap tick loop",
+        actions.heatmap.clone(),
+        HeatmapAction::tick_loop,
+    );
+    spawn_supervised(
+        "sessions tick loop",
+        actions.sessions.clone(),
+        SessionsAction::tick_loop,
+    );
 
     register_action(actions.gauge).await;
     register_action(actions.clock).await;
