@@ -73,3 +73,7 @@ Ruled 2026-11-01 from the 2026-10-07 feature-fit review (vault: `specs/2026-11-0
 - **Burn Rate metrics Pace and Even burn** (`burn.rs`): no new metrics.
 - **Usage Heatmap Cost measure and colour picker** (`heatmap.rs`), **Peak Clock days** (`peak.rs`): no new options.
 - **macOS**: the Keychain reader and macOS branches in `source/api.rs`, the manifest's macOS entries, the `macos` CI job and `build-macos`. No more Mac work until the README's Mac checklist has been run once on a real Mac.
+
+## PR quality gate
+
+The PR quality gate fails if duplication, dead code, complexity, cognitive complexity, CRAP or coverage get worse than `.quality-baseline.json`. It also fails if one improved and the baseline wasn't lowered. The fix is to copy the JSON between the `----- BEGIN .quality-baseline.json -----` and `----- END .quality-baseline.json -----` markers in the CI log into `.quality-baseline.json` in the same PR.
