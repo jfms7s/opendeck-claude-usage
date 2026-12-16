@@ -9,9 +9,6 @@ exclude_globs = [
 ]
 # Tests must never reach the network or a real credential store.
 exclude_re = [
-  # Would send a real request to api.anthropic.com from a test: ApiUsageSource::new has no
-  # seam for the URL or client. Remove once the source can take a fake endpoint.
-  "replace ApiUsageSource::token -> ",
   # Builds ApiUsageSource::default(), which reads the real macOS login Keychain.
   "replace ApiUsageSource::with_renewer -> ",
 ]
