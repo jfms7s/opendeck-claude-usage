@@ -62,11 +62,9 @@ use source::logs::LogUsageSource;
 use sparkline_action::SparklineAction;
 use tasks::spawn_supervised;
 
-/// The usage endpoint's rate limit is per account and shared with Claude
-/// Code's own `/usage`, so the plugin asks rarely: every 3 minutes (±10%,
-/// so it doesn't stay in step with anything else polling), backing off to
-/// 6 then 10 minutes on failure, and showing the last good numbers for up
-/// to 15 minutes before "no data". A missing login or a token refused with
+/// Polls every 3 minutes (±10%), backing off to 6 then 10 minutes on
+/// failure, and shows the last good numbers for up to 15 minutes before
+/// "no data". A missing login or a token refused with
 /// a 401 is retried every 30 s instead (`cached::SHORT_RETRY`), costing no
 /// request: the refused token itself is resent only after
 /// `api::REFUSED_TOKEN_HOLD` (= `max_backoff`) or once a new one is stored.

@@ -198,8 +198,9 @@ pub trait Liveness {
 
 /// The real check: `kill(pid, 0)` finds the pid and, where
 /// `/proc/<pid>/stat` exists (Linux) and the file has `procStart`, the
-/// process started then (a reused pid is a different process). A file from another pid namespace
-/// (e.g. OpenDeck in a Flatpak) can't be checked here and is trusted.
+/// process started then (a reused pid is a different process). A file from
+/// another pid namespace (e.g. OpenDeck in a Flatpak) can't be checked here
+/// and is trusted.
 pub struct SystemLiveness;
 
 /// The `pid:[N]` part of a `pidDomain` (`linux:<machine-id>:pid:[N]`).

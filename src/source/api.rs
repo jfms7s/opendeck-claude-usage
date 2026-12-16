@@ -133,15 +133,12 @@ fn signed_out() -> UsageSourceError {
 }
 
 /// Gets an expired OAuth token renewed by Claude Code itself: runs
-/// `claude auth status --json`, which (checked against Claude Code
-/// 2.1.310 with fixture credentials) refreshes an expired access token
+/// `claude auth status --json`, which refreshes an expired access token
 /// through Claude Code's own refresh path and writes the new tokens back
 /// to its store, and sends no token request while the token is fresh.
 /// The plugin never uses the refresh token (it only checks one is there),
-/// so it can't race Claude Code over a rotated one; concurrent Claude Code
-/// processes serialise their refreshes themselves (two simultaneous runs
-/// against a rotating fixture endpoint made one token request). Its
-/// output (account email, org) is discarded.
+/// so it can't race Claude Code over a rotated one. Its output (account
+/// email, org) is discarded.
 pub struct Renewer {
     /// Where to look for `claude` when `PATH` has none (OpenDeck started
     /// from a desktop session often lacks `~/.local/bin`).
@@ -346,8 +343,6 @@ fn keychain_default(user: Option<&str>, fallback: Option<PathBuf>) -> Keychain {
         account: keychain_account(user, login.as_deref()),
         security: PathBuf::from("/usr/bin/security"),
         fallback: fallback.unwrap_or_else(ApiUsageSource::default_credentials_path),
-        // Claude Code's own limit. A hung read holds up any event handler
-        // waiting on the cache, so don't wait longer.
         timeout: Duration::from_secs(10),
     }
 }
@@ -1191,8 +1186,7 @@ mod tests {
     async fn live_read_against_the_real_api() {
         let snapshot = ApiUsageSource::default().read().await.unwrap();
         println!("{snapshot:?}");
-        // The details the plugin parses but doesn't draw yet: the
-        // response shape is undocumented, so check it still matches.
+        // The response shape is undocumented, so check the details still match.
         let d = &snapshot.details;
         assert!(
             !d.weekly_shares.is_empty(),

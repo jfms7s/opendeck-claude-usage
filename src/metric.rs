@@ -187,8 +187,7 @@ pub fn range_bounds<Tz: TimeZone>(
 
 /// `< 1000` as an exact integer; otherwise one decimal place with a
 /// K/M/B suffix, trimming a trailing ".0" (`318000` -> `"318K"`, `318500`
-/// -> `"318.5K"`, `1234567` -> `"1.2M"`) - matches the mockup this tile
-/// is based on.
+/// -> `"318.5K"`, `1234567` -> `"1.2M"`).
 pub fn format_tokens(total: u64) -> String {
     const K: u64 = 1_000;
     const M: u64 = 1_000_000;

@@ -71,8 +71,7 @@ fn row(display: &UsageDisplay, name: &str, y0: f64) -> String {
             format!(r#"<line x1="{x:.2}" y1="{y1}" x2="{x:.2}" y2="{y2}" stroke="{TEXT_COLOR}" stroke-width="1" />"#)
         })
         .collect();
-    // "resets 3h 54m" rather than "resets in 3h 54m": the longer form
-    // overflows the row's width estimate and gets stretched to fill it.
+    // Drop "in": the longer form overflows the row's width estimate.
     let detail_text = display.detail_text.replacen("resets in ", "resets ", 1);
     let detail = tile::text_at(
         8.0,
@@ -286,8 +285,6 @@ mod tests {
 
     #[test]
     fn long_countdowns_fit_without_squeezing() {
-        // "resets in 3h 54m" overflows the row's width estimate and got
-        // stretched to the full row; the shorter form fits naturally.
         let mut s = display(46.0);
         s.detail_text = "resets in 3h 54m".to_string();
         let svg = render(&s, &s, ComboLayout::Horizontal);

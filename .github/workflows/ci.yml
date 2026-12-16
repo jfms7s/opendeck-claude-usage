@@ -1,7 +1,5 @@
 name: CI
-# Switches opendeck-claude-usage to the shared CI. Replaces the in-repo jobs test, aarch64, macos
-# and advisories.yml (delete that file: its weekly schedule and the advisory scan live here now;
-# scheduled runs only run `audit`). The old msrv job was dropped from main already.
+# Shared CI from opendeck-plugin-ci. Scheduled runs only run `audit`.
 on:
   push:
     branches: [main]

@@ -1,11 +1,5 @@
 //! Shared pieces for the keypad tiles' generated SVG icons: the dark card
 //! background, the text colors, and text lines drawn *inside* the SVG.
-//!
-//! Text is baked into the image rather than sent as the tile's native
-//! title because OpenDeck paints native titles with each key's own
-//! font/size/stroke/alignment settings on top of the image - on a 96px key
-//! that made the text hard to read and inconsistent between tiles. Drawing
-//! it here keeps size, weight, placement, and contrast under our control.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -31,7 +25,7 @@ pub fn card() -> String {
 pub const TRACK_COLOR: &str = "#374151";
 
 /// The 100x100 key image: an `<svg>` with the shared dark card under
-/// `body`. Every keypad tile is drawn through this.
+/// `body`.
 pub fn svg(body: &str) -> String {
     let card = card();
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">{card}{body}</svg>"#)
@@ -64,7 +58,7 @@ impl Anchor {
     }
 
     /// Widest the line may render from `x` without touching the key's
-    /// edge (3-unit margin). Centered at 50 this is 94, the old fixed limit.
+    /// edge (3-unit margin).
     fn room(self, x: f64) -> f64 {
         match self {
             Anchor::Start => 97.0 - x,

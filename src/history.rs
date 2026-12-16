@@ -26,8 +26,7 @@ pub struct Reading {
     pub weekly: f64,
     pub weekly_resets_at: Option<DateTime<Utc>>,
     /// Extra usage (% of the monthly cap); `None` when it isn't enabled,
-    /// or in lines saved before it was recorded. Still recorded (so the file
-    /// format doesn't change) though no key shows it since Monthly was cut.
+    /// or in lines saved before it was recorded.
     #[serde(default)]
     pub monthly: Option<f64>,
 }
@@ -446,7 +445,6 @@ mod tests {
         .unwrap();
         let store = HistoryStore::load(path.clone(), at(10));
         assert_eq!(store.readings(), vec![recent.clone()]);
-        // Rewritten pruned.
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             format!("{}\n", line(&recent))

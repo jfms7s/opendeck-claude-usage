@@ -125,8 +125,7 @@ struct Parsed {
 }
 
 fn message_key(message_id: &str, request_id: Option<&str>) -> u64 {
-    // `DefaultHasher::new()` is SipHash with fixed keys, so a key is stable
-    // across scans; a 64-bit collision among ~10^5 messages is ~10^-10.
+    // Stable across scans: `DefaultHasher::new()` uses fixed keys.
     let mut hasher = DefaultHasher::new();
     message_id.hash(&mut hasher);
     request_id.hash(&mut hasher);

@@ -721,8 +721,7 @@ mod tests {
     }
 
     /// Drawing on appear uses the same cache - and the same "no data after
-    /// 15 minutes of failures" rule - as the polls (a second, never-expiring
-    /// copy of the snapshot used to keep old numbers on screen).
+    /// 15 minutes of failures" rule - as the polls.
     #[tokio::test(start_paused = true)]
     async fn drawing_from_the_cache_shows_no_data_once_the_snapshot_is_stale() {
         let source = Counting::default();

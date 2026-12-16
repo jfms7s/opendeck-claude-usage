@@ -48,7 +48,6 @@ pub fn polar(cx: f64, cy: f64, r: f64, deg: f64) -> (f64, f64) {
 /// A stroked arc sweeping clockwise from `start_deg` to `end_deg`. Nothing
 /// for a zero/negative sweep; a `<circle>` for a (near-)full turn (an SVG
 /// arc whose endpoints coincide draws nothing).
-// Geometry plus stroke: a params struct would only rename these eight values.
 #[allow(clippy::too_many_arguments)]
 pub fn arc(
     cx: f64,

@@ -1,6 +1,6 @@
 //! Usage Gauge: one usage window (Session or Weekly) as a dial's
 //! touch-strip bar or a keypad tile in one of six styles; a short keypad
-//! press cycles the ticked styles.
+//! press cycles through all of them.
 
 use std::sync::Arc;
 

@@ -35,7 +35,6 @@ fn output_from(
     let caption = scope_caption(&settings.scope, |id| Some(logs.project_name(id)));
     let display = build_scoped_heatmap(entries, settings, caption.as_deref(), chrono::Local::now());
     if keypad {
-        // Text is drawn inside the image (see tile.rs).
         Output::Image(tile::data_uri(&render_key(&display)))
     } else {
         Output::Feedback(heatmap_feedback(&display))

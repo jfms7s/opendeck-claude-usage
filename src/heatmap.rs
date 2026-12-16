@@ -191,8 +191,8 @@ pub fn build_heatmap<Tz: TimeZone>(
     build_scoped_heatmap(entries, settings, caption.as_deref(), now)
 }
 
-/// The heatmap for `settings`, its caption naming the scope as
-/// `scope_caption` (see `scope_caption`) in place of the view's name.
+/// The heatmap for `settings`, its caption naming the scope (as
+/// `scope_caption` builds it) in place of the view's name.
 pub fn build_scoped_heatmap<Tz: TimeZone>(
     entries: &[LogEntry],
     settings: &HeatmapSettings,

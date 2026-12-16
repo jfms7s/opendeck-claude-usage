@@ -30,11 +30,8 @@ const fn rates(input: f64, output: f64, cache_read: f64) -> PriceTable {
     }
 }
 
-/// Exact model id -> rates. Checked 2026-10-05 against Anthropic's model
-/// and pricing reference (the claude-api skill's model table); the legacy
-/// rows are the list prices those models launched at. A model missing here
-/// is reported as unpriced (Cost shows a trailing "+") rather than guessed
-/// from its family: rates now differ between generations of one family.
+/// Exact model id -> rates. A model missing here is reported as unpriced
+/// (Cost shows a trailing "+").
 const PRICES: &[(&str, PriceTable)] = &[
     ("claude-fable-5-1", rates(10.0, 50.0, 0.25)),
     ("claude-mythos-5-1", rates(10.0, 50.0, 0.25)),
