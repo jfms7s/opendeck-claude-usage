@@ -34,7 +34,6 @@ pub enum Alert {
 
 #[async_trait]
 pub trait Surface: Send + Sync {
-    /// The OpenDeck instance id this surface draws.
     fn id(&self) -> &str;
     fn is_keypad(&self) -> bool;
     /// Sends one frame. `clear_title` is set on the first frame after the

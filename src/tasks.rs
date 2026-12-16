@@ -47,7 +47,6 @@ where
                 log::error!("{name} panicked ({e}); restarting it");
             }
             Err(e) => {
-                // Cancelled: the runtime is shutting down.
                 log::info!("{name} cancelled: {e}");
                 return;
             }
@@ -66,7 +65,6 @@ pub fn until_next_minute(now: DateTime<Utc>) -> Duration {
     Duration::from_secs(60).saturating_sub(into_minute) + MARGIN
 }
 
-/// Sleeps until just after the next whole minute.
 pub async fn sleep_to_next_minute() {
     tokio::time::sleep(until_next_minute(Utc::now())).await;
 }

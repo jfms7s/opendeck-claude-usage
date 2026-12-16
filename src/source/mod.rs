@@ -14,8 +14,7 @@ pub struct WindowUsage {
 }
 
 /// `extra_usage` (pay-as-you-go spend against a monthly cap). Parsed and
-/// recorded in the history file, but no key shows it: the Monthly window
-/// option was cut (its dollar scaling could never be verified).
+/// recorded in the history file, but no key shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonthlyUsage {
     pub enabled: bool,
@@ -35,10 +34,9 @@ pub struct UsageSnapshot {
 /// The rest of what the usage response carries, beyond the windows the
 /// keys draw. All of it is optional in the (undocumented) response: when
 /// a part is missing or has an unexpected shape it is simply empty, and
-/// the windows still parse (see the vault spec
-/// `2026-11-01-usage-details-design`). Weekly by Surface draws
-/// `weekly_shares`; the lock reasons turn a window's countdown into
-/// `locked`; `limits` is parsed but not shown.
+/// the windows still parse. Weekly by Surface draws `weekly_shares`; the
+/// lock reasons turn a window's countdown into `locked`; `limits` is
+/// parsed but not shown.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct UsageDetails {
     /// `seven_day_breakdown.rows`: each surface's share of the weekly

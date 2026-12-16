@@ -226,7 +226,6 @@ impl Action for PeakClockAction {
         Ok(())
     }
 
-    /// A tap redraws just that tile now.
     async fn key_up(&self, instance: &Instance, settings: &Self::Settings) -> OpenActionResult<()> {
         self.render(instance, schedule_from(settings)).await
     }

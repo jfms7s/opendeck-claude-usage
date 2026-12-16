@@ -1,5 +1,5 @@
 //! Per-key color model: user-set Watch/Risk/Critical marks (in % used), an
-//! editable four-color palette, and the optional pace-based mode. Pure - no
+//! editable four-color palette, and the projection-aware level Burn Rate uses. Pure - no
 //! I/O - so every rule here is unit-testable.
 
 use serde::{Deserialize, Serialize};
@@ -65,12 +65,10 @@ pub struct ColorSettings {
 }
 
 /// The flat JSON the Property Inspector reads and writes. Every field is a
-/// raw `Value` so a wrong type (a number sent as a string, `null`, garbage)
-/// can't fail deserialization: openaction replaces the *whole* settings
-/// struct with `Default::default()` on any failure, which would otherwise
-/// also silently reset the key's `window`. Conversion to `ColorSettings`
-/// falls back per field instead. A `colorMode` saved before 0.19 (the
-/// removed Pace colour mode) is ignored like any other unknown key.
+/// raw `Value` so a wrong type can't fail deserialization (openaction
+/// would then reset the whole settings struct, including `window`);
+/// conversion to `ColorSettings` falls back per field instead. A legacy
+/// `colorMode` is ignored like any other unknown key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ColorSettingsWire {

@@ -32,9 +32,7 @@ chrono-tz = "0.10.4"
 tempfile = "3"
 tokio = { version = "1.48", features = ["test-util", "macros", "rt"] }
 
-# Smaller shipped binaries (about a quarter to a third off). `panic` stays
-# `unwind` on purpose: a panicking background task is logged and restarted
-# (see `spawn_supervised` in `src/tasks.rs`), which `abort` would turn into a dead plugin.
+# Keep panic = unwind: `spawn_supervised` (src/tasks.rs) restarts panicking background tasks.
 [profile.release]
 lto = true
 codegen-units = 1

@@ -189,7 +189,7 @@ pub(crate) mod tests {
 
     #[test]
     fn small_pill_values_are_told_apart() {
-        // 76px track: 10% = 7.6px, 15% = 11.4px - both used to be 12px.
+        // 76px track: 10% = 7.6px, 15% = 11.4px.
         assert_eq!(pill_fill_width(10.0), "7.60");
         assert_eq!(pill_fill_width(15.0), "11.40");
         assert_eq!(pill_fill_width(1.0), "4.00");
