@@ -37,6 +37,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 pub struct ApiUsageSource {
     credentials: CredentialsLocation,
     renewer: Option<Renewer>,
+    /// What the last renewal that ran ended with (the detail of its
+    /// `expired` error), repeated while the renewer cools down so a login
+    /// that stays expired gives the cache one unchanged error - and one
+    /// warning - rather than two that take turns.
+    last_renewal: Mutex<Option<String>>,
     transport: Box<dyn Transport>,
     refused: RefusedToken,
 }
@@ -50,6 +55,7 @@ impl ApiUsageSource {
         Self {
             credentials,
             renewer: None,
+            last_renewal: Mutex::new(None),
             transport,
             refused: RefusedToken::new(),
         }
@@ -73,24 +79,32 @@ impl ApiUsageSource {
         let Some(renewer) = self.renewer.as_ref().filter(|_| token.renewable) else {
             return Err(expired(EXPIRED_OPEN_CLAUDE));
         };
-        match renewer.renew().await {
-            Renewal::CoolingDown => Err(expired(EXPIRED_RETRYING)),
-            Renewal::Unavailable => Err(expired(EXPIRED_OPEN_CLAUDE)),
-            Renewal::Failed(why) => Err(expired(&format!("{why}; {EXPIRED_OPEN_CLAUDE}"))),
+        let outcome = match renewer.renew().await {
+            Renewal::CoolingDown => {
+                let last = self.last_renewal().clone();
+                return Err(expired(last.as_deref().unwrap_or(EXPIRED_RETRYING)));
+            }
+            Renewal::Unavailable => return Err(expired(EXPIRED_OPEN_CLAUDE)),
+            Renewal::Failed(why) => format!("{why}; {EXPIRED_OPEN_CLAUDE}"),
             Renewal::Ran => {
                 // Whatever `claude` did, only a fresh token in the
                 // credentials counts.
                 let token = read_token(&self.credentials.read().await?, Utc::now())?;
-                if token.expired {
-                    Err(expired(&format!(
-                        "`claude auth status` did not renew it; {EXPIRED_OPEN_CLAUDE}"
-                    )))
-                } else {
+                if !token.expired {
                     log::info!("Claude Code renewed the expired OAuth access token");
-                    Ok(token.access)
+                    *self.last_renewal() = None;
+                    return Ok(token.access);
                 }
+                format!("`claude auth status` did not renew it; {EXPIRED_OPEN_CLAUDE}")
             }
-        }
+        };
+        *self.last_renewal() = Some(outcome.clone());
+        Err(expired(&outcome))
+    }
+
+    fn last_renewal(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        // Plain data, valid after any panic.
+        self.last_renewal.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// `~/.claude/.credentials.json` - where Claude Code stores its OAuth
@@ -116,6 +130,8 @@ impl Default for ApiUsageSource {
 }
 
 const EXPIRED_OPEN_CLAUDE: &str = "open Claude Code to renew it";
+/// While the renewer cools down with no outcome of its own to repeat (its
+/// last run renewed the token, which has expired again since).
 const EXPIRED_RETRYING: &str =
     "Claude Code could not renew it less than 10 minutes ago; open Claude Code to renew it now";
 
@@ -694,13 +710,18 @@ pub(crate) const REFUSED_TOKEN_HOLD: Duration = Duration::from_secs(10 * 60);
 /// the cache retries a refusal every 30 s, and resending a token that can
 /// only be refused would spend the account's shared rate limit. A one-off
 /// 401 must not block a good token for long, so after the hold it is sent
-/// once more (another 401 starts a new hold). Kept in memory as a hash
-/// under a per-process random key - never the token itself - with the
-/// refusal's status and time. Deliberately not `Debug`.
+/// once more (another 401 starts a new hold). The last
+/// `REMEMBERED_REFUSALS` refused tokens are each held, so dead tokens
+/// taking turns in the store are not each sent on every retry. Kept in
+/// memory as hashes under a per-process random key - never the token
+/// itself - with each refusal's status and time. Deliberately not `Debug`.
 struct RefusedToken {
     key: RandomState,
-    refused: Mutex<Option<Refusal>>,
+    refused: Mutex<Vec<Refusal>>,
 }
+
+/// How many refused tokens `RefusedToken` holds back at once.
+const REMEMBERED_REFUSALS: usize = 4;
 
 struct Refusal {
     hash: u64,
@@ -712,11 +733,11 @@ impl RefusedToken {
     fn new() -> Self {
         Self {
             key: RandomState::new(),
-            refused: Mutex::new(None),
+            refused: Mutex::new(Vec::new()),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Refusal>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Refusal>> {
         // Plain data, valid after any panic.
         self.refused.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -724,31 +745,40 @@ impl RefusedToken {
     /// The error to answer instead of sending `token`, while it is held.
     fn check(&self, token: &str) -> Result<(), UsageSourceError> {
         let hash = self.key.hash_one(token);
-        match &*self.lock() {
-            Some(r) if r.hash == hash && r.at.elapsed() < REFUSED_TOKEN_HOLD => {
-                Err(UsageSourceError::Unauthorized(format!(
-                    "{}; not sent again for {} minutes unless Claude Code stores a new login",
-                    r.status,
-                    REFUSED_TOKEN_HOLD.as_secs() / 60
-                )))
-            }
-            _ => Ok(()),
+        match self
+            .lock()
+            .iter()
+            .find(|r| r.hash == hash && r.at.elapsed() < REFUSED_TOKEN_HOLD)
+        {
+            Some(r) => Err(UsageSourceError::Unauthorized(format!(
+                "{}; not sent again for {} minutes unless Claude Code stores a new login",
+                r.status,
+                REFUSED_TOKEN_HOLD.as_secs() / 60
+            ))),
+            None => Ok(()),
         }
     }
 
-    /// Remembers what `token` got: a refusal holds it back (from now), an
-    /// accepted token clears the record; any other failure says nothing
-    /// about it.
+    /// Remembers what `token` got: a refusal holds it back (from now,
+    /// forgetting the oldest refusal past `REMEMBERED_REFUSALS`), an
+    /// accepted token clears every record - the login works again; any
+    /// other failure says nothing about it.
     fn record<T>(&self, token: &str, result: &Result<T, UsageSourceError>) {
         match result {
             Err(UsageSourceError::Unauthorized(status)) => {
-                *self.lock() = Some(Refusal {
-                    hash: self.key.hash_one(token),
+                let hash = self.key.hash_one(token);
+                let mut refused = self.lock();
+                refused.retain(|r| r.hash != hash && r.at.elapsed() < REFUSED_TOKEN_HOLD);
+                if refused.len() >= REMEMBERED_REFUSALS {
+                    refused.remove(0);
+                }
+                refused.push(Refusal {
+                    hash,
                     status: status.clone(),
                     at: tokio::time::Instant::now(),
                 });
             }
-            Ok(_) => *self.lock() = None,
+            Ok(_) => self.lock().clear(),
             Err(_) => {}
         }
     }
@@ -1615,10 +1645,9 @@ mod renewer_tests {
         let first = token(&source).await.unwrap_err();
         let second = source.token().await.unwrap_err();
         assert!(first.to_string().contains("exited 1"), "{first}");
-        assert!(
-            second.to_string().contains("less than 10 minutes ago"),
-            "{second}"
-        );
+        // The cooldown repeats the last run's outcome, so the cache sees
+        // one unchanged error.
+        assert_eq!(second, first);
         assert_eq!(f.runs(), 1);
 
         // Once the cooldown has passed, it tries again.
@@ -1626,6 +1655,54 @@ mod renewer_tests {
             Some(Instant::now() - Duration::from_secs(11 * 60));
         token(&source).await.unwrap_err();
         assert_eq!(f.runs(), 2);
+    }
+
+    /// A login that stays expired while offline: the renewal's outcome and
+    /// every cooled-down retry after it are one error, so the cache warns
+    /// once - not twice per cooldown, as when the cooldown had a message
+    /// of its own.
+    #[tokio::test]
+    async fn an_unrenewed_token_warns_once_across_a_cooldown() {
+        use crate::source::cached::warns;
+        let f = Fixture::expired();
+        // `claude` succeeds but changes nothing.
+        let claude = f.claude_at("bin/claude", "exit 0");
+        let source = f.source(Some(f.renewer(&[claude.parent().unwrap().into()])));
+
+        let first = token(&source).await.unwrap_err();
+        assert!(first.to_string().contains("did not renew"), "{first}");
+        assert!(warns(None, &first));
+        let mut previous = first;
+        for _ in 0..3 {
+            let again = source.token().await.unwrap_err();
+            assert!(!warns(Some(&previous), &again), "{previous} / {again}");
+            previous = again;
+        }
+        // The next run after the cooldown ends the same way: still one.
+        *source.renewer.as_ref().unwrap().last_run.lock().unwrap() =
+            Some(Instant::now() - Duration::from_secs(11 * 60));
+        let after = token(&source).await.unwrap_err();
+        assert!(!warns(Some(&previous), &after), "{previous} / {after}");
+        assert_eq!(f.runs(), 2);
+    }
+
+    /// A renewal that worked leaves no outcome to repeat: a token that has
+    /// expired again within the cooldown says the renewer is waiting.
+    #[tokio::test]
+    async fn a_token_expiring_again_after_a_renewal_says_the_renewer_waits() {
+        let f = Fixture::expired();
+        let claude = f.renewing_claude();
+        let source = f.source(Some(f.renewer(&[claude.parent().unwrap().into()])));
+        token(&source).await.unwrap();
+
+        let past = Utc::now() - chrono::Duration::hours(1);
+        std::fs::write(f.credentials_path(), credentials(past, SECRET)).unwrap();
+        let err = source.token().await.unwrap_err();
+        assert!(
+            err.to_string().contains("less than 10 minutes ago"),
+            "{err}"
+        );
+        assert_eq!(f.runs(), 1);
     }
 
     #[tokio::test]
@@ -1792,9 +1869,13 @@ mod refused_token_tests {
 
     impl FakeApi {
         fn refusing(token: &str, status: reqwest::StatusCode) -> Self {
+            Self::refusing_all(&[token], status)
+        }
+
+        fn refusing_all(tokens: &[&str], status: reqwest::StatusCode) -> Self {
             Self {
                 sent: Arc::default(),
-                refused: Arc::new(Mutex::new(vec![token.to_string()])),
+                refused: Arc::new(Mutex::new(tokens.iter().map(|t| t.to_string()).collect())),
                 status,
             }
         }
@@ -1943,6 +2024,76 @@ mod refused_token_tests {
         tokio::time::advance(REFUSED_TOKEN_HOLD).await;
         cached.read().await.unwrap();
         assert_eq!(api.sent().len(), 4);
+    }
+
+    /// An accepted token ends every hold: the login works, so a token
+    /// refused before it (A, then B accepted, then A back) is sent at once.
+    #[tokio::test(start_paused = true)]
+    async fn an_accepted_token_clears_the_hold() {
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing(OLD, reqwest::StatusCode::UNAUTHORIZED);
+        let source = f.source(&api);
+
+        source.read().await.unwrap_err();
+        f.store(NEW);
+        source.read().await.unwrap();
+        api.refused.lock().unwrap().clear();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        f.store(OLD);
+        source.read().await.unwrap();
+        assert_eq!(
+            api.sent(),
+            [OLD, NEW, OLD],
+            "A was held after B was accepted"
+        );
+    }
+
+    /// Two dead tokens taking turns in the store are each held: through the
+    /// cache's 30 s retries, each goes out once per hold, not every time it
+    /// comes back.
+    #[tokio::test(start_paused = true)]
+    async fn alternating_refused_tokens_are_each_sent_once_per_hold() {
+        let f = Fixture::with_token(OLD);
+        let api = FakeApi::refusing_all(&[OLD, NEW], reqwest::StatusCode::UNAUTHORIZED);
+        let cached = CachedUsageSource::new(f.source(&api), POLICY);
+
+        cached.read().await.unwrap_err();
+        // 19 short retries (9.5 minutes), the store switching every time.
+        for i in 0..19 {
+            f.store(if i % 2 == 0 { NEW } else { OLD });
+            tokio::time::advance(Duration::from_secs(30)).await;
+            let err = cached.read().await.unwrap_err();
+            assert!(matches!(err, UsageSourceError::Unauthorized(_)), "{err:?}");
+        }
+        assert_eq!(api.sent(), [OLD, NEW], "a held token was resent");
+    }
+
+    /// Only the last `REMEMBERED_REFUSALS` refusals are held: one more
+    /// refused token forgets the oldest, which is then sent again.
+    #[tokio::test(start_paused = true)]
+    async fn only_the_last_few_refusals_are_held() {
+        let tokens: Vec<String> = (0..=REMEMBERED_REFUSALS)
+            .map(|i| format!("sk-ant-oat01-FIXTURE-{i}"))
+            .collect();
+        let refused: Vec<&str> = tokens.iter().map(String::as_str).collect();
+        let f = Fixture::with_token(refused[0]);
+        let api = FakeApi::refusing_all(&refused, reqwest::StatusCode::UNAUTHORIZED);
+        let source = f.source(&api);
+        for token in &refused {
+            f.store(token);
+            source.read().await.unwrap_err();
+        }
+        assert_eq!(api.sent(), refused);
+
+        // The newest are still held; the oldest was forgotten.
+        for token in &refused[1..] {
+            f.store(token);
+            source.read().await.unwrap_err();
+        }
+        assert_eq!(api.sent().len(), refused.len());
+        f.store(refused[0]);
+        source.read().await.unwrap_err();
+        assert_eq!(api.sent().last().map(String::as_str), Some(refused[0]));
     }
 
     /// A 403 says nothing about the token: it is backed off like any failed
