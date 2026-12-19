@@ -54,7 +54,7 @@ fn retries_soon(error: &UsageSourceError) -> bool {
 /// (`None` after a success). A short-retry failure warns only when it
 /// differs from the one before - a signed-out login would otherwise warn
 /// every 30 s; a backed-off failure always warns.
-fn warns(previous: Option<&UsageSourceError>, error: &UsageSourceError) -> bool {
+pub(super) fn warns(previous: Option<&UsageSourceError>, error: &UsageSourceError) -> bool {
     !retries_soon(error) || previous != Some(error)
 }
 

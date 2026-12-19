@@ -68,8 +68,8 @@ there is no usable login (signed out, expired and not renewed) the plugin
 sends nothing and looks again every 30 seconds, so the keys pick up a new
 login with the next minute's redraw. A token Anthropic refuses (HTTP 401) is
 held back: the plugin checks every 30 seconds and sends a new token as soon
-as Claude Code stores one, and sends the refused one again only after 10
-minutes. A 403 is treated like any other failed request. When the login
+as Claude Code stores one, and sends a refused one again only after 10
+minutes (it remembers the last four it was refused). A 403 is treated like any other failed request. When the login
 store itself can't be read (the Keychain tool fails or times out, say a locked
 Keychain, or the credentials file is there but unreadable), the plugin backs
 off as for a failed request rather than asking every 30 seconds. The log
@@ -392,6 +392,9 @@ On a Mac (Apple Silicon), with the release bundle installed through OpenDeck:
       `~/.claude/projects`. *(not yet verified)*
 - [ ] `~/Library/Application Support/opendeck-claude-usage/history.jsonl` is
       created owner-only. *(not yet verified)*
+- [ ] With the login left expired or signed out for five minutes (the plugin
+      reads the Keychain every 30 seconds then), no Keychain prompt appears,
+      let alone a repeated one. *(not yet verified)*
 - [ ] `cargo test -- --ignored live_` passes on the Mac. *(not yet verified)*
 
 ## Development
