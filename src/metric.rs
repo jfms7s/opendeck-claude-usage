@@ -400,6 +400,13 @@ mod tests {
     }
 
     #[test]
+    fn format_tokens_exact_tier_edges() {
+        for (total, expected) in [(1_000, "1K"), (999_949_999, "999.9M"), (999_950_000, "1B")] {
+            assert_eq!(format_tokens(total), expected, "{total}");
+        }
+    }
+
+    #[test]
     fn format_cost_always_shows_two_decimals() {
         assert_eq!(format_cost(0.0), "$0.00");
         assert_eq!(format_cost(8.4), "$8.40");

@@ -667,4 +667,65 @@ mod tests {
         s.pid_domain = Some("linux:x:pid:[1]".into());
         assert!(own.is_none() || SystemLiveness.is_alive(&s));
     }
+
+    #[test]
+    fn a_session_file_is_accepted_at_the_size_cap_and_refused_one_byte_over() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(MAX_FILE_BYTES, 65_536, "64 KiB");
+        let cap = MAX_FILE_BYTES as usize;
+        for (len, accepted) in [(cap - 1, true), (cap, true), (cap + 1, false)] {
+            let path = dir.path().join(format!("{len}.json"));
+            std::fs::write(&path, vec![b' '; len]).unwrap();
+            match read_session_file(&path) {
+                Ok(bytes) => assert!(accepted && bytes.len() == len, "{len}"),
+                Err(e) => {
+                    assert!(!accepted, "{len}: {e}");
+                    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+                }
+            }
+        }
+    }
+
+    /// Opening a symlink fails with ELOOP, which `scan` treats as "skip".
+    #[test]
+    fn a_symlinked_session_file_is_refused_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, b"{}").unwrap();
+        let link = dir.path().join("1234.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = read_session_file(&link).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+    }
+
+    #[test]
+    fn a_proc_start_string_is_trimmed_and_a_number_is_kept() {
+        assert_eq!(
+            parse("1", br#"{"procStart":" 777 "}"#)
+                .proc_start
+                .as_deref(),
+            Some("777")
+        );
+        assert_eq!(
+            parse("1", br#"{"procStart":888}"#).proc_start.as_deref(),
+            Some("888")
+        );
+        assert_eq!(parse("1", br#"{"procStart":true}"#).proc_start, None);
+    }
+
+    /// A session from another pid namespace can't be checked against
+    /// `/proc`, so it is trusted even with a start time that doesn't match.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_from_another_pid_namespace_is_trusted_even_if_its_start_differs() {
+        let ours = own_namespace().expect("/proc/self/ns/pid exists on Linux");
+        assert!(ours.starts_with("pid:["), "{ours}");
+        let mut s = parse("x", b"{}");
+        s.pid = Some(i64::from(std::process::id()));
+        s.proc_start = Some("1".into());
+        s.pid_domain = Some(format!("linux:x:{ours}"));
+        assert!(!SystemLiveness.is_alive(&s), "same namespace: reused pid");
+        s.pid_domain = Some("linux:x:pid:[1]".into());
+        assert!(SystemLiveness.is_alive(&s), "other namespace: trusted");
+    }
 }

@@ -347,6 +347,38 @@ mod tests {
         assert_eq!(d.headline, "3.0pp");
     }
 
+    /// A first reading exactly at local midnight, or exactly `MIDNIGHT_GAP`
+    /// after it, still has the reading before it as its baseline.
+    #[test]
+    fn today_baseline_holds_at_the_midnight_and_gap_boundaries() {
+        for first_today in ["2026-09-29T22:00:00Z", "2026-09-29T22:15:00Z"] {
+            let d = today_at_plus_2(&[
+                weekly("2026-09-29T21:00:00Z", 30.0, W),
+                weekly(first_today, 32.0, W),
+                weekly("2026-09-30T05:00:00Z", 35.0, W),
+            ]);
+            assert_eq!(d.headline, "5.0pp", "{first_today}");
+        }
+        let d = today_at_plus_2(&[
+            weekly("2026-09-29T21:00:00Z", 30.0, W),
+            weekly("2026-09-29T22:16:00Z", 32.0, W),
+            weekly("2026-09-30T05:00:00Z", 35.0, W),
+        ]);
+        assert_eq!(d.headline, "3.0pp", "one minute past the gap");
+    }
+
+    /// A first reading just after midnight with nothing before it has no
+    /// baseline to start from (and must not look one up).
+    #[test]
+    fn today_with_nothing_before_midnight_starts_at_the_first_reading() {
+        let d = today_at_plus_2(&[
+            weekly("2026-09-29T22:05:00Z", 32.0, W),
+            weekly("2026-09-30T05:00:00Z", 35.0, W),
+        ]);
+        assert_eq!(d.points.first(), Some(&(0.0, 0.0)));
+        assert_eq!(d.headline, "3.0pp");
+    }
+
     #[test]
     fn today_without_a_baseline_starts_at_zero() {
         let d = today_at_plus_2(&[

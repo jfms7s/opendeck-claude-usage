@@ -1396,4 +1396,116 @@ mod tests {
         assert_eq!(source.entries().await.len(), 1);
         assert!(!source.store.is_poisoned());
     }
+
+    /// Two copies of a message that tie on (output, total) keep the first.
+    #[tokio::test]
+    async fn a_tied_copy_of_a_message_does_not_replace_the_first() {
+        let first = message_line("a", 5);
+        let tied = first
+            .replace("\"input_tokens\":10", "\"input_tokens\":5")
+            .replace(
+                "\"cache_read_input_tokens\":0",
+                "\"cache_read_input_tokens\":5",
+            );
+        assert_ne!(first, tied);
+        let root = tempdir().unwrap();
+        fs::write(
+            project(root.path()).join("s.jsonl"),
+            format!("{first}\n{tied}\n"),
+        )
+        .unwrap();
+        let entries = entries_in(root.path()).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].input_tokens, 10);
+        assert_eq!(entries[0].cache_read_input_tokens, 0);
+    }
+
+    /// A partly written last line after complete ones is still left for the
+    /// next scan (its offset is past the start of the file).
+    #[tokio::test]
+    async fn a_partly_written_line_after_complete_ones_is_read_once_complete() {
+        let root = tempdir().unwrap();
+        let file_path = project(root.path()).join("session1.jsonl");
+        let line = message_line("b", 7);
+        let (head, tail) = line.split_at(line.len() / 2);
+        fs::write(&file_path, format!("{}\n{head}", message_line("a", 3))).unwrap();
+        let source = LogUsageSource::new(root.path().to_path_buf());
+        assert_eq!(source.entries().await.len(), 1);
+
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&file_path)
+            .unwrap();
+        writeln!(file, "{tail}").unwrap();
+        let outputs: Vec<u64> = source
+            .entries()
+            .await
+            .iter()
+            .map(|e| e.output_tokens)
+            .collect();
+        assert_eq!(outputs, vec![3, 7]);
+    }
+
+    /// Starting over after a transcript is deleted keeps the interned model
+    /// and project names, and the project's name from the `cwd` only the
+    /// deleted transcript carried.
+    #[tokio::test]
+    async fn a_rescan_keeps_the_interned_names() {
+        let root = tempdir().unwrap();
+        let project = root.path().join("-home-u-git-repo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("a.jsonl"),
+            format!(
+                "{}\n",
+                line_in("a", "/home/u/git/Fancy", "2026-09-13T10:00:00Z")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            project.join("b.jsonl"),
+            format!("{}\n", message_line("b", 2)),
+        )
+        .unwrap();
+        let source = LogUsageSource::new(root.path().to_path_buf());
+        let before = source.entries().await;
+        assert_eq!(source.project_name("-home-u-git-repo"), "Fancy");
+        let kept_before = before
+            .iter()
+            .find(|e| e.output_tokens == 2)
+            .unwrap()
+            .clone();
+
+        fs::remove_file(project.join("a.jsonl")).unwrap();
+        let after = source.entries().await;
+        assert_eq!(after.len(), 1);
+        assert_eq!(source.project_name("-home-u-git-repo"), "Fancy");
+        assert_eq!(
+            source.projects().await[0].name,
+            "Fancy",
+            "the list names it from the kept cwd"
+        );
+        assert!(Arc::ptr_eq(&after[0].model, &kept_before.model));
+        assert!(Arc::ptr_eq(&after[0].project, &kept_before.project));
+    }
+
+    /// A transcript that grew is read even when its mtime did not move
+    /// (a coarse filesystem clock): size and mtime must both match to skip.
+    #[tokio::test]
+    async fn a_grown_file_with_an_unchanged_mtime_is_still_read() {
+        let root = tempdir().unwrap();
+        let file_path = project(root.path()).join("session1.jsonl");
+        fs::write(&file_path, format!("{}\n", message_line("a", 1))).unwrap();
+        let mtime = fs::metadata(&file_path).unwrap().modified().unwrap();
+        let source = LogUsageSource::new(root.path().to_path_buf());
+        assert_eq!(source.entries().await.len(), 1);
+
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&file_path)
+            .unwrap();
+        writeln!(file, "{}", message_line("b", 1)).unwrap();
+        file.set_modified(mtime).unwrap();
+        assert_eq!(source.entries().await.len(), 2);
+    }
 }
