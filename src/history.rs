@@ -827,16 +827,25 @@ mod tests {
     }
 
     /// A state directory created by a version before KI-26 (with the
-    /// default umask) is made owner-only on load.
+    /// default umask) is made owner-only on load; one that already is
+    /// owner-only, whatever its other bits, keeps its mode.
     #[test]
-    fn an_existing_state_directory_becomes_owner_only() {
+    fn only_a_group_or_world_accessible_state_directory_is_tightened() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("state");
-        std::fs::create_dir(&state).unwrap();
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
-        HistoryStore::load(state.join("history.jsonl"), at(10));
-        assert_eq!(mode(&state), 0o700);
+        for (before, after) in [
+            (0o755, 0o700),
+            (0o770, 0o700),
+            (0o707, 0o700),
+            (0o500, 0o500),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = dir.path().join("state");
+            std::fs::create_dir(&state).unwrap();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(before)).unwrap();
+            HistoryStore::load(state.join("history.jsonl"), at(10));
+            assert_eq!(mode(&state), after, "{before:o}");
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     /// Appending never follows a symlink planted at the history path

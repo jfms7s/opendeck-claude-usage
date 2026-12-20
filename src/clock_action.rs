@@ -383,4 +383,72 @@ mod tests {
             "propertyInspector/peakclock.html"
         );
     }
+
+    /// The hand's minute and whether the arcs are lit, for each combination
+    /// of "peak now" and "today is a selected day".
+    #[test]
+    fn output_at_passes_the_minute_and_dims_arcs_only_when_off_peak_and_unselected() {
+        let at = |day: u32, h: u32, m: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 9, day) // 23 = Wednesday
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap()
+        };
+        let day_window = PeakWindow {
+            start_minutes: 540,
+            end_minutes: 1020,
+        };
+        let night_window = PeakWindow {
+            start_minutes: 1320,
+            end_minutes: 360,
+        };
+        let weekdays = PeakDays::from_settings(&["mon", "tue", "wed", "thu", "fri"]);
+        let only_wed = PeakDays::from_settings(&["wed"]);
+        let cases = [
+            // (window, days, now, minute of day, arcs lit)
+            (
+                "peak on a selected day",
+                day_window,
+                weekdays,
+                at(23, 10, 30),
+                630,
+                true,
+            ),
+            (
+                "off-peak on a selected day",
+                day_window,
+                only_wed,
+                at(23, 8, 0),
+                480,
+                true,
+            ),
+            (
+                "off-peak, unselected day",
+                day_window,
+                weekdays,
+                at(26, 10, 30),
+                630,
+                false,
+            ),
+            (
+                "overnight spill-over",
+                night_window,
+                weekdays,
+                at(26, 3, 15),
+                195,
+                true,
+            ),
+        ];
+        for (name, window, days, now, minutes, lit) in cases {
+            let schedule = PeakSchedule { window, days };
+            let expected = Output::Image(build_clock_icon(
+                window,
+                minutes,
+                lit,
+                &peak_status(schedule, now),
+                None,
+            ));
+            assert_eq!(output_at(schedule, now, None), expected, "{name}");
+        }
+    }
 }

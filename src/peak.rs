@@ -411,4 +411,33 @@ mod tests {
         assert!(!status.is_peak);
         assert_eq!(status.countdown_text, "no peak set");
     }
+
+    #[test]
+    fn overnight_spill_over_ends_exactly_at_the_end_minute() {
+        let schedule = weekdays(TEN_PM_TO_SIX_AM);
+        // Friday's window runs to 06:00 Saturday, end exclusive.
+        assert!(peak_status(schedule, on(3, 5, 59)).is_peak);
+        assert!(!peak_status(schedule, on(3, 6, 0)).is_peak);
+    }
+
+    #[test]
+    fn zero_length_window_never_counts_down_to_a_start() {
+        let window = PeakWindow {
+            start_minutes: 540,
+            end_minutes: 540,
+        };
+        let status = peak_status(every_day(window), at(8, 0));
+        assert!(!status.is_peak);
+        assert_eq!(status.countdown_text, "no peak set");
+    }
+
+    #[test]
+    fn next_start_at_the_start_minute_is_a_week_away_not_now() {
+        let schedule = PeakSchedule {
+            window: NINE_TO_FIVE,
+            days: PeakDays::from_settings(&["wed"]),
+        };
+        assert_eq!(schedule.minutes_until_next_start(at(9, 0)), Some(7 * 1440));
+        assert_eq!(schedule.minutes_until_next_start(at(8, 59)), Some(1));
+    }
 }

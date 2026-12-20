@@ -11,4 +11,11 @@ exclude_globs = [
 exclude_re = [
   # Builds ApiUsageSource::default(), which reads the real macOS login Keychain.
   "replace ApiUsageSource::with_renewer -> ",
+  # Equivalent mutants (no observable difference):
+  # O_NOFOLLOW and O_NONBLOCK are distinct bits, so `|` and `^` build the same flags.
+  "replace \\| with \\^ in read_session_file",
+  # With no day selected the next-start loop finds none and returns None anyway.
+  "replace PeakDays::is_empty -> bool with false",
+  # `len == from` has nothing to read: read_from returns `from` either way.
+  "replace > with >= in Store::catch_up",
 ]
